@@ -7,7 +7,9 @@ import asyncio
 import ipaddress
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from typing import Any, cast, override
 
+import ifaddr
 from zeroconf import (  # type: ignore[attr-defined]  # AddressResolver is missing in __all__
     AddressResolver,
     DNSAddress,
@@ -73,12 +75,17 @@ class Announcement:
         addresses: Sequence[str],
         services: Sequence[Service],
         interfaces: Sequence[str] | InterfaceChoice = InterfaceChoice.All,
+        *,
+        only_local_clients: bool = False,
     ) -> None:
         """The addresses can be IPv4 and IPv6 addresses.
 
         By default, the services are announced on all interfaces, over IPv4 if there is an IPv4
         address, and over IPv6 if there is an IPv6 address. Otherwise, interfaces has the addresses
         of the interfaces to use.
+
+        LXI Security wants only_local_clients. Then the device ignores everything that does not
+        come from the subnet of one of its interfaces, which are looked up in start().
         """
         self.service_name = service_name
         self.hostname = hostname
@@ -87,6 +94,7 @@ class Announcement:
         self._addresses = {ipaddress.ip_address(address).packed for address in addresses}
         self._services = services
         self._interfaces = interfaces
+        self._only_local_clients = only_local_clients
         self._zeroconf: AsyncZeroconf | None = None
         self._infos: list[ServiceInfo] = []
 
@@ -97,6 +105,8 @@ class Announcement:
         zeroconf = AsyncZeroconf(self._interfaces, ip_version=self._ip_version)
         self._zeroconf = zeroconf
         try:
+            if self._only_local_clients:
+                await _ignore_remote_clients(zeroconf)
             await self._claim_names(zeroconf)
         except BaseException:
             await self.close()
@@ -215,6 +225,44 @@ class Announcement:
 
 def _address_order(address: bytes) -> tuple[int, bytes]:
     return len(address), address
+
+
+class _LocalFilter(asyncio.DatagramProtocol):
+    """Drops the packets that come from another subnet, and hands on everything else."""
+
+    def __init__(self, protocol: asyncio.DatagramProtocol) -> None:
+        self._protocol = protocol
+        self._networks = [
+            ipaddress.ip_network(
+                f"{ip.ip if isinstance(ip.ip, str) else ip.ip[0]}/{ip.network_prefix}", strict=False
+            )
+            for adapter in ifaddr.get_adapters()
+            for ip in adapter.ips
+        ]
+
+    @override
+    def datagram_received(self, data: bytes, addr: tuple[str | Any, int]) -> None:
+        source = ipaddress.ip_address(addr[0])
+        # A socket for both versions shows IPv4 addresses like this
+        source = getattr(source, "ipv4_mapped", None) or source
+        if any(source in network for network in self._networks):
+            self._protocol.datagram_received(data, addr)
+
+    @override
+    def error_received(self, exc: Exception) -> None:
+        self._protocol.error_received(exc)
+
+    @override
+    def connection_lost(self, exc: Exception | None) -> None:
+        self._protocol.connection_lost(exc)
+
+
+async def _ignore_remote_clients(zeroconf: AsyncZeroconf) -> None:
+    # The package has no setting for this
+    await zeroconf.zeroconf.async_wait_for_start()
+    for reader in zeroconf.zeroconf.engine.readers:
+        protocol = cast(asyncio.DatagramProtocol, reader.transport.get_protocol())
+        reader.transport.set_protocol(_LocalFilter(protocol))
 
 
 def _numbered(name: str, number: int) -> str:
