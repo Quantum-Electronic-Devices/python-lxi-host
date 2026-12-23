@@ -1,6 +1,7 @@
 """SCPI errors and the queue that a client reads them from (SCPI-99, chapter 21.8)."""
 
 from collections import deque
+from collections.abc import Callable
 
 NO_ERROR = '0,"No error"'
 
@@ -85,8 +86,10 @@ class ScpiError(Exception):
 class ErrorQueue:
     """The errors that a client has not read yet, oldest first."""
 
-    def __init__(self, size: int = 20) -> None:
+    def __init__(self, size: int = 20, on_error: Callable[[ScpiError], None] | None = None) -> None:
+        """Each error is also given to on_error, even if the queue has no room for it."""
         self._size = size
+        self._on_error = on_error
         self._errors: deque[ScpiError] = deque()
 
     def __len__(self) -> int:
@@ -94,10 +97,15 @@ class ErrorQueue:
 
     def push(self, error: ScpiError) -> None:
         """Add an error. If the queue is full, "Queue overflow" replaces the newest one."""
-        if len(self._errors) >= self._size:
-            self._errors[-1] = ScpiError(-350)
-        else:
+        if self._on_error:
+            self._on_error(error)
+        if len(self._errors) < self._size:
             self._errors.append(error)
+            return
+        overflow = ScpiError(-350)
+        self._errors[-1] = overflow
+        if self._on_error:
+            self._on_error(overflow)
 
     def pop(self) -> str:
         """Remove the oldest error and return it in the format of SYSTem:ERRor?."""

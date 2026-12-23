@@ -39,8 +39,12 @@ async def measure_power(context):
 answer = await Session(laser, user="alice").execute("SOUR:POW 20 mW;:MEAS:POW?")
 ```
 
-Each client has its own `Session`, and with it its own error queue. Commands of different clients
-run at the same time.
+Each client has its own `Session`, and with it its own error queue and status registers. Commands of
+different clients run at the same time.
+
+The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
+`SYSTem:ERRor?` and `SYSTem:VERSion?` itself. IEEE 488.2 also requires `*RST` and `*TST?`. What they
+do depends on the instrument, so the program has to add them.
 
 ## Development
 
