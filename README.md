@@ -90,6 +90,24 @@ LXI requires an indicator that shows which device belongs to the page, for examp
 `WebApp(identify, set_indicator=blink)` adds a button for it, and calls `await blink(True)` or
 `await blink(False)`.
 
+A page for the network settings is required too. The library provides the page and its password, and
+the program reads and changes the settings of the system:
+
+```python
+class Network:
+    async def read(self):
+        return NetworkSettings("device", "Maker Model 1", is_automatic=True)
+
+    async def apply(self, settings):
+        await system.configure(settings)
+
+
+app = WebApp(identify, network=Network(), check_password=check_password)
+```
+
+`check_password` is a coroutine function that gets the user name and the password, and returns `True`
+if they are right. The page is at `/network` and needs HTTPS.
+
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
 is not part of this library.
 

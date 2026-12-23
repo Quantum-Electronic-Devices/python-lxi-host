@@ -17,7 +17,12 @@ table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; vertical-align: top; padding: .4rem .5rem;
   border-bottom: 1px solid #8886; overflow-wrap: anywhere; }
 th { width: 40%; font-weight: 600; }
-button { font: inherit; padding: .3rem .8rem; margin-left: .5rem; }
+button, input { font: inherit; padding: .3rem .8rem; }
+label, input { display: block; }
+input { width: 100%; box-sizing: border-box; }
+input[type=radio], input[type=checkbox] { display: inline; width: auto; }
+fieldset { border: 1px solid #8886; }
+[role=alert] { border-left: .3rem solid #c00; padding-left: 1rem; }
 """
 
 
@@ -29,10 +34,15 @@ def read_logo(path: Path) -> str:
     return f"data:{content_type};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
-def welcome_page(device: Identification, logo: str | None, is_indicating: bool | None) -> str:
+def welcome_page(
+    device: Identification,
+    logo: str | None,
+    is_indicating: bool | None,
+    network_path: str | None,
+) -> str:
     """The page that shows what the device is and how to reach it.
 
-    is_indicating is None if there is no indicator.
+    is_indicating is None if there is no indicator, and network_path if there are no settings.
     """
     description = device.user_description or (
         f"{device.manufacturer} {device.model} - {device.serial_number}"
@@ -52,10 +62,12 @@ def welcome_page(device: Identification, logo: str | None, is_indicating: bool |
     for interface in device.interfaces:
         name = f" {interface.name}" if interface.name else ""
         content += f"<h2>Network{escape(name)}</h2>\n{_interface(interface)}"
+    if network_path is not None:
+        content += f'<p><a href="{escape(network_path)}">Network settings</a></p>\n'
     if is_indicating is not None:
         content += _indicator(is_indicating)
     title = f"LXI – {device.manufacturer}-{device.model}-{device.serial_number}-{description}"
-    return _page(title, f"{device.manufacturer} {device.model}", content, logo)
+    return page(title, f"{device.manufacturer} {device.model}", content, logo)
 
 
 def _indicator(is_on: bool) -> str:
@@ -91,7 +103,8 @@ def _table(rows: Iterable[tuple[str, Iterable[str]]]) -> str:
     return "<table>\n" + "\n".join(lines) + "\n</table>\n"
 
 
-def _page(title: str, heading: str, content: str, logo: str | None) -> str:
+def page(title: str, heading: str, content: str, logo: str | None) -> str:
+    """Put the content, which is HTML, into a complete page."""
     image = f'<img src="{escape(logo)}" alt="LXI">' if logo else ""
     return f"""<!DOCTYPE html>
 <html lang="en">
