@@ -173,6 +173,8 @@ class Status:
     @message_available.setter
     def message_available(self, value: bool) -> None:
         self._message_available = value
+        # Each answer is a new reason, even if the client has not read the last one
+        self._reasons &= ~StatusBit.MESSAGE_AVAILABLE
         self.update()
 
     def update(self) -> None:
