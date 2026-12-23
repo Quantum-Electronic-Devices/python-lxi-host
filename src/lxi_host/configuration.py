@@ -43,6 +43,7 @@ __all__ = [
     "IPv6Addresses",
     "Interface",
     "Network",
+    "Password",
     "SCPITLS",
     "SCPIRaw",
     "Service",
@@ -233,11 +234,27 @@ class ClientCertificates(Element):
     )
 
 
+class Password(Element):
+    """A password that can be hashed. LXI defines the formats ClearText, MCF and SCRAM."""
+
+    has_extensions = True
+
+    format: str = attribute("format", STRING)
+    value: str = attribute("value", STRING, repr=False)
+
+
 class ClientCredential(Element):
+    """A user of the device.
+
+    The LXI API document has a Password element, but its schema has a password attribute instead.
+    Clients can use both. The schema does not accept a document with the element.
+    """
+
     user: str | None = attribute("user", STRING, default=None)
     password: str | None = attribute("password", STRING, default=None, repr=False)
     api_access: bool | None = attribute("APIAccess", BOOLEAN, default=None)
-    """Whether the user can change the settings with the LXI API. None means no."""
+    """Whether the user can use the LXI API. None means that this does not change."""
+    passwords: Sequence[Password] = children("Password", Password, default=())
 
 
 class ClientAuthentication(Element):

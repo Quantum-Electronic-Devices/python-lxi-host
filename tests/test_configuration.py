@@ -23,6 +23,7 @@ from lxi_host.configuration import (
     IPv6Address,
     IPv6Addresses,
     Network,
+    Password,
     SCPIRaw,
     Service,
     Telnet,
@@ -99,7 +100,19 @@ def test_schema_location():
 
 
 def test_password_is_not_shown():
-    assert "secret" not in repr(ClientCredential("alice", "secret"))
+    credential = ClientCredential("alice", "secret", passwords=(Password("ClearText", "secret"),))
+    assert "secret" not in repr(credential)
+
+
+def test_password_element():
+    """The LXI document has it, but the schema of the same version does not."""
+    xml = common(
+        '<Interface/><ClientAuthentication><ClientCredential user="alice">'
+        '<Password format="ClearText" value="secret"/>'
+        "</ClientCredential></ClientAuthentication>"
+    )
+    authentication = CommonConfiguration.from_xml(xml.encode()).client_authentication
+    assert authentication.credentials[0].passwords == (Password("ClearText", "secret"),)
 
 
 def common(content="<Interface/>", attributes='HSMPresent="0"'):
