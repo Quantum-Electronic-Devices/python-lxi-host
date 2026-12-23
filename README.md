@@ -50,6 +50,8 @@ await server.start()
 await server.close()
 ```
 
+Clients that use HTTP on port 80 are sent to HTTPS. `redirect_port=None` turns this off.
+
 Linux only lets programs with the right to do so listen on ports below 1024.
 
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it

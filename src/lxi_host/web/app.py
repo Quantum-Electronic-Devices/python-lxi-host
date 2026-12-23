@@ -97,7 +97,7 @@ class WebApp:
         return _Response(200, "text/html; charset=utf-8", page.encode(), _PAGE_HEADERS)
 
     def _identification(self, scope: Scope) -> _Response:
-        host = _get_host(scope)
+        host = get_host(scope)
         if host is None:
             return _text(400, "The Host header is missing or not valid")
         document = self._identify().to_xml(f"{scope['scheme']}://{host}")
@@ -111,7 +111,7 @@ def _text(status: int, text: str, headers: dict[str, str] | None = None) -> _Res
     return _Response(status, "text/plain; charset=utf-8", text.encode(), headers or {})
 
 
-def _get_host(scope: Scope) -> str | None:
+def get_host(scope: Scope) -> str | None:
     """Return the name or address that the client used for this device."""
     hosts = [value.decode("latin-1") for name, value in scope["headers"] if name == b"host"]
     return hosts[0] if len(hosts) == 1 and _HOST.fullmatch(hosts[0]) else None
