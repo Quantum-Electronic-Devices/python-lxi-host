@@ -11,12 +11,15 @@ from ..scpi import ScpiError, Session
 class ErrorCode(IntEnum):
     NOT_ACCESSIBLE = 3
     INVALID_LINK = 4
+    INVALID_PARAMETER = 5
+    NO_CHANNEL = 6
     NOT_SUPPORTED = 8
     OUT_OF_RESOURCES = 9
     LOCKED_BY_OTHER = 11
     NOT_LOCKED = 12
     TIMEOUT = 15
     ABORTED = 23
+    CHANNEL_EXISTS = 29
 
 
 class DeviceError(Exception):
@@ -147,6 +150,10 @@ class Link:
             raise DeviceError(ErrorCode.NOT_LOCKED)
         self._lock.release(self)
 
+    def enable_service_requests(self, notify: Callable[[], None] | None) -> None:
+        """Set what to call when the client should ask for the status byte. None turns it off."""
+        self._session.status.on_service_request = notify
+
     def abort(self) -> None:
         """End the call that is waiting for something. The command that is running continues."""
         self._aborts += 1
@@ -162,7 +169,8 @@ class Link:
         await self._signal.wait_for(lambda: not self._is_running)
 
     def release(self) -> None:
-        """Release the lock if there is one."""
+        """Release what belongs to the link."""
+        self.enable_service_requests(None)
         if self._lock.is_held_by(self):
             self._lock.release(self)
 

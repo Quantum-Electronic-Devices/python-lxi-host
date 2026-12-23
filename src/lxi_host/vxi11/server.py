@@ -1,4 +1,4 @@
-"""A VXI-11 server (TCP/IP Instrument Protocol 1.0). So far without service requests."""
+"""A VXI-11 server (TCP/IP Instrument Protocol 1.0)."""
 
 import asyncio
 import logging
@@ -12,6 +12,7 @@ from .._server import StreamServer
 from ..hislip.lock import InstrumentLock
 from ..scpi import Instrument, Session
 from . import port_mapper
+from .interrupt import InterruptChannel
 from .link import DeviceError, ErrorCode, Flag, Link
 from .port_mapper import PortMapper
 from .rpc import (
@@ -36,6 +37,7 @@ _ABORT = 1
 _MAX_DATA_LENGTH = 65536
 _MAX_ARGUMENTS_LENGTH = 1024
 _MAX_QUEUED_CALLS = 16
+_MAX_HANDLE_LENGTH = 40
 
 _logger = logging.getLogger(__name__)
 
@@ -204,6 +206,7 @@ class _Client:
         self._writer = writer
         self._links: dict[int, Link] = {}
         self._is_closed = False
+        self._interrupts: InterruptChannel | None = None
         # None marks the end of the connection
         self._queue: asyncio.Queue[Call | None] = asyncio.Queue(_MAX_QUEUED_CALLS)
 
@@ -214,6 +217,8 @@ class _Client:
         finally:
             for link_id in list(self._links):
                 self._destroy_link(link_id)
+            if self._interrupts is not None:
+                self._interrupts.close()
 
     async def _run_calls(self) -> None:
         while (call := await self._queue.get()) is not None:
@@ -291,12 +296,23 @@ class _Client:
                     raise DeviceError(ErrorCode.INVALID_LINK)
                 self._destroy_link(link_id)
                 return b""
-            case (
-                _Procedure.ENABLE_SERVICE_REQUEST
-                | _Procedure.DO_COMMAND
-                | _Procedure.CREATE_INTERRUPT_CHANNEL
-                | _Procedure.DESTROY_INTERRUPT_CHANNEL
-            ):
+            case _Procedure.ENABLE_SERVICE_REQUEST:
+                self._enable_service_requests(arguments)
+                return b""
+            case _Procedure.CREATE_INTERRUPT_CHANNEL:
+                if self._interrupts is not None:
+                    raise DeviceError(ErrorCode.CHANNEL_EXISTS)
+                host = self._writer.get_extra_info("peername")[0]
+                self._interrupts = await InterruptChannel.open(host, arguments)
+                return b""
+            case _Procedure.DESTROY_INTERRUPT_CHANNEL:
+                if self._interrupts is None:
+                    raise DeviceError(ErrorCode.NO_CHANNEL)
+                self._interrupts.close()
+                self._interrupts = None
+                return b""
+            case _Procedure.DO_COMMAND:
+                # Only for gateways to other devices
                 raise DeviceError(ErrorCode.NOT_SUPPORTED)
         raise RpcError(AcceptStatus.PROCEDURE_UNAVAILABLE)
 
@@ -306,6 +322,20 @@ class _Client:
         if link is None:
             raise DeviceError(ErrorCode.INVALID_LINK)
         return link
+
+    def _enable_service_requests(self, arguments: Arguments) -> None:
+        link = self._find_link(arguments)
+        is_enabled = arguments.boolean()
+        handle = arguments.opaque()
+        if len(handle) > _MAX_HANDLE_LENGTH:
+            raise DeviceError(ErrorCode.INVALID_PARAMETER)
+
+        def notify() -> None:
+            # The client can open the channel later, or close it
+            if self._interrupts is not None:
+                self._interrupts.request_service(handle)
+
+        link.enable_service_requests(notify if is_enabled else None)
 
     async def _create_link(self, arguments: Arguments) -> bytes:
         # The number that the client gives itself is of no use here
