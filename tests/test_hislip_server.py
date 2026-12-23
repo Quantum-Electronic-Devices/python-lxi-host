@@ -303,7 +303,7 @@ def test_answer_that_the_client_did_not_wait_for_is_dropped(instrument):
             await started.wait()
             next_id = client.write(b"*OPC?")
             # The error shows that the server has read everything before it
-            error = await client.sync.ask(MessageType.ASYNC_LOCK)
+            error = await client.sync.ask(MessageType.ASYNC_LOCK_RESPONSE)
             assert error.type is MessageType.ERROR
             release.set()
             assert await client.sync.receive() == Message(MessageType.INTERRUPTED, 0, next_id)
