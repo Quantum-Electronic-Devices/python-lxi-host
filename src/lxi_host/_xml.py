@@ -1,0 +1,229 @@
+"""Turns XML documents into dataclasses and back, for the documents of the LXI API.
+
+A field of such a class is an attribute or a child element. Clients can send documents too, so what
+the schema of a document does not allow raises a DocumentError.
+"""
+
+import dataclasses
+import re
+from collections.abc import Callable
+from typing import Any, ClassVar, NamedTuple, Self, dataclass_transform, override
+from xml.etree import ElementTree
+
+_XSI = "http://www.w3.org/2001/XMLSchema-instance"
+_KEY = "xml"
+_INTEGER = re.compile("[+-]?[0-9]+")
+
+
+class DocumentError(ValueError):
+    """A document that does not follow its schema. The text is meant for the client."""
+
+
+class Kind[T](NamedTuple):
+    """How to read and write a value. parse raises a ValueError."""
+
+    parse: Callable[[str], T]
+    format: Callable[[T], str]
+
+
+def _parse_boolean(text: str) -> bool:
+    values = {"true": True, "1": True, "false": False, "0": False}
+    if text.strip() not in values:
+        raise ValueError("true or false is expected")
+    return values[text.strip()]
+
+
+def _parse_integer(text: str) -> int:
+    if not _INTEGER.fullmatch(text.strip()):
+        raise ValueError("an integer is expected")
+    # int() refuses very long numbers with a ValueError as well
+    return int(text)
+
+
+def _parse_port(text: str) -> int:
+    port = _parse_integer(text)
+    if not 0 < port < 1 << 16:
+        raise ValueError("a port from 1 to 65535 is expected")
+    return port
+
+
+BOOLEAN = Kind(_parse_boolean, lambda value: "true" if value else "false")
+INTEGER = Kind(_parse_integer, str)
+PORT = Kind(_parse_port, str)
+STRING: Kind[str] = Kind(str, str)
+
+
+class _Attribute(NamedTuple):
+    name: str
+    kind: Kind[Any]
+
+
+class _Child(NamedTuple):
+    name: str
+    cls: "type[Element] | None"
+    """None for an element that has only a text."""
+    is_list: bool
+
+
+# These return Any, like dataclasses.field, so that they fit to the type of each field
+
+
+def attribute(name: str, kind: Kind[Any], **options: Any) -> Any:
+    """A field that is an attribute. It is required unless there is a default.
+
+    None means that the attribute is missing.
+    """
+    return dataclasses.field(metadata={_KEY: _Attribute(name, kind)}, **options)
+
+
+def child(name: str, cls: "type[Element]", *, default: None) -> Any:
+    """A field that is an optional child element, or None."""
+    return dataclasses.field(default=default, metadata={_KEY: _Child(name, cls, False)})
+
+
+def children(name: str, cls: "type[Element] | None" = None, *, default: tuple[()]) -> Any:
+    """A field that is a sequence of child elements. Without a class, they are strings."""
+    return dataclasses.field(default=default, metadata={_KEY: _Child(name, cls, True)})
+
+
+@dataclass_transform(frozen_default=True, field_specifiers=(attribute, child, children))
+class Element:
+    """The base class. The fields have the order that the schema wants.
+
+    Subclasses are dataclasses without a decorator.
+    """
+
+    has_extensions: ClassVar[bool] = False
+    """True if the schema allows attributes and elements of others. They are ignored."""
+
+    @override
+    def __init_subclass__(cls, **options: Any) -> None:
+        super().__init_subclass__(**options)
+        dataclasses.dataclass(frozen=True)(cls)
+
+    def check(self) -> None:
+        """Raise a DocumentError if the values don't fit together."""
+
+    def fill(self, element: ElementTree.Element) -> None:
+        """Write the fields into the element."""
+        for name, part in _get_parts(type(self)):
+            value = getattr(self, name)
+            if isinstance(part, _Attribute):
+                if value is not None:
+                    element.set(part.name, part.kind.format(value))
+                continue
+            values = value if part.is_list else [value]
+            for item in values:
+                if isinstance(item, Element):
+                    item.fill(ElementTree.SubElement(element, part.name))
+                elif item is not None:
+                    ElementTree.SubElement(element, part.name).text = item
+
+    @classmethod
+    def read(cls, element: ElementTree.Element, namespace: str) -> Self:
+        """Return the object for an element."""
+        values: dict[str, Any] = {}
+        attributes = dict(element.attrib)
+        elements = list(element)
+        place = element.tag.rpartition("}")[2]
+        if "".join([element.text or "", *(item.tail or "" for item in elements)]).strip():
+            raise DocumentError(f"{place} must not contain text")
+        for name, part in _get_parts(cls):
+            if isinstance(part, _Attribute):
+                text = attributes.pop(part.name, None)
+                if text is not None:
+                    values[name] = _parse(part.kind, text, f"{place}/@{part.name}")
+                continue
+            items = []
+            while elements and elements[0].tag == f"{{{namespace}}}{part.name}":
+                item = elements.pop(0)
+                items.append(
+                    _read_text(item) if part.cls is None else part.cls.read(item, namespace)
+                )
+            if part.is_list:
+                values[name] = tuple(items)
+            elif len(items) > 1:
+                raise DocumentError(f"{place} can have only one {part.name}")
+            elif items:
+                values[name] = items[0]
+        cls._check_rest(place, attributes, elements, namespace)
+        try:
+            result = cls(**values)
+        except TypeError:
+            raise DocumentError(f"An attribute of {place} is missing") from None
+        result.check()
+        return result
+
+    @classmethod
+    def _check_rest(
+        cls,
+        place: str,
+        attributes: dict[str, str],
+        elements: list[ElementTree.Element],
+        namespace: str,
+    ) -> None:
+        for name in attributes:
+            if not cls.has_extensions and not name.startswith(f"{{{_XSI}}}"):
+                raise DocumentError(f"{place} has no attribute {name}")
+        for item in elements:
+            _, _, name = item.tag.rpartition("}")
+            if not cls.has_extensions or item.tag in (name, f"{{{namespace}}}{name}"):
+                raise DocumentError(f"{name} is not allowed at its place in {place}")
+
+
+class Document(Element):
+    """An element that is a document of its own. Its schema has the version 1.0."""
+
+    root_name: ClassVar[str]
+
+    @classmethod
+    def namespace(cls) -> str:
+        return f"http://lxistandard.org/schemas/{cls.root_name}/1.0"
+
+    @classmethod
+    def schema_path(cls) -> str:
+        """The path on the device where clients find the schema."""
+        return f"/lxi/schemas/{cls.root_name}/1.0"
+
+    def to_xml(self) -> bytes:
+        root = ElementTree.Element(self.root_name, xmlns=self.namespace())
+        root.set("xmlns:xsi", _XSI)
+        root.set("xsi:schemaLocation", f"{self.namespace()} {self.schema_path()}")
+        self.fill(root)
+        ElementTree.indent(root)
+        document: bytes = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+        return document
+
+    @classmethod
+    def from_xml(cls, data: bytes) -> Self:
+        """Raises a DocumentError if the document does not follow the schema."""
+        try:
+            root = ElementTree.fromstring(data, ElementTree.XMLParser(target=_TreeBuilder()))
+        except (ElementTree.ParseError, LookupError, ValueError) as error:
+            raise DocumentError(f"This is not a valid XML document: {error}") from None
+        if root.tag != f"{{{cls.namespace()}}}{cls.root_name}":
+            raise DocumentError(f"The document must be {cls.root_name} of {cls.namespace()}")
+        return cls.read(root, cls.namespace())
+
+
+class _TreeBuilder(ElementTree.TreeBuilder):
+    def doctype(self, name: str, pubid: str, system: str) -> None:
+        # It could define entities that grow without a limit. LXI does not need it.
+        raise DocumentError("a document type is not allowed")
+
+
+def _get_parts(cls: type[Element]) -> list[tuple[str, _Attribute | _Child]]:
+    return [(field.name, field.metadata[_KEY]) for field in dataclasses.fields(cls)]  # type: ignore[arg-type]
+
+
+def _parse(kind: Kind[Any], text: str, place: str) -> Any:
+    try:
+        return kind.parse(text)
+    except ValueError as error:
+        raise DocumentError(f"{place}: {error}") from None
+
+
+def _read_text(element: ElementTree.Element) -> str:
+    if len(element) or element.attrib:
+        raise DocumentError(f"{element.tag.rpartition('}')[2]} can only contain text")
+    return element.text or ""

@@ -1,0 +1,196 @@
+import pytest
+import xmlschema
+
+from lxi_host.configuration import (
+    HTTP,
+    HTTPS,
+    SCPITLS,
+    VXI11,
+    AuthenticationMechanism,
+    CertificateThumbprint,
+    ClientAuthentication,
+    ClientCertificates,
+    ClientCredential,
+    CommonConfiguration,
+    DeviceSpecificConfiguration,
+    DocumentError,
+    HiSLIP,
+    HiSLIPMechanisms,
+    Interface,
+    IPv4,
+    IPv4Addresses,
+    IPv6,
+    IPv6Address,
+    IPv6Addresses,
+    Network,
+    SCPIRaw,
+    Service,
+    Telnet,
+    read_schema,
+)
+
+SCHEMAS = {
+    document: xmlschema.XMLSchema(read_schema(document).decode())
+    for document in (CommonConfiguration, DeviceSpecificConfiguration)
+}
+ON = AuthenticationMechanism()
+OFF = AuthenticationMechanism(enabled=False)
+SERVICES = (
+    Service("Human-Interface", True, basic=ON),
+    Service("API-LXISecurity", False, digest=OFF),
+)
+
+COMPLETE = CommonConfiguration(
+    hsm_present=False,
+    strict=True,
+    interfaces=(
+        Interface(
+            lxi_conformant="LXI Device Specification 1.6",
+            unsecure_mode=True,
+            other_unsecure_protocols_enabled=False,
+            network=Network(IPv4(auto_ip_enabled=True, dhcp_enabled=False), IPv6(enabled=False)),
+            http=(HTTP("redirectAll"), HTTP("enable", 8080, SERVICES)),
+            https=(HTTPS(services=SERVICES), HTTPS(8443, client_authentication_required=True)),
+            scpi_raw=(SCPIRaw(), SCPIRaw(False, 5026, capability=2)),
+            telnet=(Telnet(tls_required=True),),
+            scpi_tls=(SCPITLS(5027),),
+            hislip=HiSLIP(
+                encryption_mandatory=True,
+                mechanisms=HiSLIPMechanisms(anonymous=OFF, plain=ON, scram=ON, mtls=OFF),
+            ),
+            vxi11=VXI11(False),
+        ),
+        Interface("USB", enabled=False),
+    ),
+    client_authentication=ClientAuthentication(
+        scram_hash_iteration_count=4096,
+        scram_channel_binding_required=True,
+        credentials=(
+            ClientCredential("alice", "p<ä>ss", api_access=True),
+            ClientCredential("bob"),
+        ),
+        certificates=ClientCertificates(("PEM",), (CertificateThumbprint(b"\x00\xff"),)),
+    ),
+)
+SMALL = CommonConfiguration(hsm_present=True, interfaces=(Interface(),))
+ADDRESSES = DeviceSpecificConfiguration(
+    "LXI",
+    IPv4Addresses("192.0.2.2", "255.255.255.0", "192.0.2.1", "192.0.2.3", "192.0.2.4"),
+    IPv6Addresses(
+        static=(IPv6Address("2001:db8::2", router="2001:db8::1", dns="2001:db8::3"),),
+        link_local=IPv6Address("fe80::2"),
+        global_=(IPv6Address("2001:db8::4"), IPv6Address("2001:db8::5")),
+    ),
+)
+
+
+@pytest.mark.parametrize("document", [COMPLETE, SMALL, ADDRESSES, DeviceSpecificConfiguration()])
+def test_documents(document):
+    xml = document.to_xml()
+    SCHEMAS[type(document)].validate(xml.decode())
+    assert type(document).from_xml(xml) == document
+
+
+def test_schema_location():
+    assert (
+        b'xsi:schemaLocation="http://lxistandard.org/schemas/LXICommonConfiguration/1.0 '
+        b'/lxi/schemas/LXICommonConfiguration/1.0"'
+    ) in SMALL.to_xml()
+
+
+def test_password_is_not_shown():
+    assert "secret" not in repr(ClientCredential("alice", "secret"))
+
+
+def common(content="<Interface/>", attributes='HSMPresent="0"'):
+    namespace = CommonConfiguration.namespace()
+    return (
+        f'<LXICommonConfiguration xmlns="{namespace}" {attributes}>{content}'
+        "</LXICommonConfiguration>"
+    )
+
+
+def interface(content):
+    return common(f"<Interface>{content}</Interface>")
+
+
+@pytest.mark.parametrize(
+    "xml",
+    [
+        common('<Interface enabled=" 1 "/>'),
+        common(
+            '<i:Interface xmlns:i="http://lxistandard.org/schemas/LXICommonConfiguration/1.0"/>'
+        ),
+        # What others have added
+        common('<Interface color="red"><color xmlns="urn:other"/></Interface>'),
+        interface('<Network><IPv4 xmlns:o="urn:other" o:color="red"/></Network>'),
+        interface("<!-- comment --><HTTP/><HTTPS> </HTTPS>"),
+    ],
+)
+def test_valid(xml):
+    SCHEMAS[CommonConfiguration].validate(xml)
+    CommonConfiguration.from_xml(xml.encode())
+
+
+@pytest.mark.parametrize(
+    ("xml", "message"),
+    [
+        ("", "not a valid XML"),
+        ("<LXICommonConfiguration>", "not a valid XML"),
+        ('<?xml version="1.0" encoding="unknown"?><a/>', "not a valid XML"),
+        ("<LXICommonConfiguration/>", "must be LXICommonConfiguration of http"),
+        (common(attributes=""), "attribute of LXICommonConfiguration is missing"),
+        (common(attributes='HSMPresent="yes"'), "@HSMPresent: true or false is expected"),
+        (common(attributes='HSMPresent="1" color="red"'), "has no attribute color"),
+        (common(""), "at least one Interface"),
+        (common("<Interface/>text"), "must not contain text"),
+        (common("text<Interface/>"), "must not contain text"),
+        (common('<Interface/><color xmlns="urn:other"/>'), "color is not allowed"),
+        (common("<ClientAuthentication/><Interface/>"), "Interface is not allowed at its place"),
+        (interface("<VXI11/><VXI11/>"), "only one VXI11"),
+        (interface("<Color/>"), "Color is not allowed"),
+        (interface('<color xmlns=""/>'), "color is not allowed"),
+        (interface('<HTTP operation="on"/>'), "HTTP/@operation: enable, disable or"),
+        (interface('<HTTP port="http"/>'), "HTTP/@port: an integer is expected"),
+        (interface('<HTTP><Service name="API-Device"/></HTTP>'), "of Service is missing"),
+        (
+            common(
+                "<Interface/><ClientAuthentication><ClientCertAuthentication>"
+                "<RootCertPEM><b/></RootCertPEM>"
+                "</ClientCertAuthentication></ClientAuthentication>"
+            ),
+            "RootCertPEM can only contain text",
+        ),
+        (
+            common(
+                "<Interface/><ClientAuthentication><ClientCertAuthentication>"
+                '<CertThumbprint thumbPrint="?"/>'
+                "</ClientCertAuthentication></ClientAuthentication>"
+            ),
+            "CertThumbprint/@thumbPrint",
+        ),
+    ],
+)
+def test_not_valid(xml, message):
+    """The schema refuses these as well."""
+    with pytest.raises(Exception):  # noqa: B017
+        SCHEMAS[CommonConfiguration].validate(xml)
+    with pytest.raises(DocumentError, match=message):
+        CommonConfiguration.from_xml(xml.encode())
+
+
+@pytest.mark.parametrize(
+    ("xml", "message"),
+    [
+        (common("<Interface/><Interface/>"), "the same name"),
+        (interface("<HTTP/><HTTP/>"), "the same port"),
+        (interface('<SCPIRaw/><SCPIRaw port="5025"/>'), "the same port"),
+        (interface('<HTTPS port="0"/>'), "a port from 1 to 65535"),
+        (interface('<HTTPS port="65536"/>'), "a port from 1 to 65535"),
+        ('<!DOCTYPE a [<!ENTITY b "c">]>' + common(), "a document type is not allowed"),
+    ],
+)
+def test_refused(xml, message):
+    """The schema can't express these rules."""
+    with pytest.raises(DocumentError, match=message):
+        CommonConfiguration.from_xml(xml.encode())

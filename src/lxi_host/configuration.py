@@ -1,0 +1,327 @@
+"""The documents with which clients read and change the settings of an LXI device.
+
+The LXI API Extended Function 1.1 defines them in the chapters 23.12 and 23.13. An optional element
+that is missing means that the device can't do this, or that a client wants to turn it off.
+"""
+
+from base64 import b64decode, b64encode
+from collections.abc import Hashable, Sequence
+from importlib import resources
+from typing import override
+
+from ._xml import (
+    BOOLEAN,
+    INTEGER,
+    PORT,
+    STRING,
+    Document,
+    DocumentError,
+    Element,
+    Kind,
+    attribute,
+    child,
+    children,
+)
+
+__all__ = [
+    "AuthenticationMechanism",
+    "CertificateThumbprint",
+    "ClientAuthentication",
+    "ClientCertificates",
+    "ClientCredential",
+    "CommonConfiguration",
+    "DeviceSpecificConfiguration",
+    "DocumentError",
+    "HiSLIP",
+    "HiSLIPMechanisms",
+    "HTTP",
+    "HTTPS",
+    "IPv4",
+    "IPv4Addresses",
+    "IPv6",
+    "IPv6Address",
+    "IPv6Addresses",
+    "Interface",
+    "Network",
+    "SCPITLS",
+    "SCPIRaw",
+    "Service",
+    "Telnet",
+    "VXI11",
+    "read_schema",
+]
+
+
+def _parse_operation(text: str) -> str:
+    if text not in ("enable", "disable", "redirectAll"):
+        raise ValueError("enable, disable or redirectAll is expected")
+    return text
+
+
+_OPERATION: Kind[str] = Kind(_parse_operation, str)
+_BASE64 = Kind(
+    lambda text: b64decode("".join(text.split()), validate=True),
+    lambda data: b64encode(data).decode("ascii"),
+)
+
+
+class IPv4(Element):
+    has_extensions = True
+
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+    auto_ip_enabled: bool | None = attribute("autoIPEnabled", BOOLEAN, default=None)
+    dhcp_enabled: bool | None = attribute("DHCPEnabled", BOOLEAN, default=None)
+    mdns_enabled: bool = attribute("mDNSEnabled", BOOLEAN, default=True)
+    dynamic_dns_enabled: bool = attribute("dynamicDNSEnabled", BOOLEAN, default=True)
+    ping_enabled: bool = attribute("pingEnabled", BOOLEAN, default=True)
+
+
+class IPv6(Element):
+    has_extensions = True
+
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+    dhcp_enabled: bool = attribute("DHCPEnabled", BOOLEAN, default=True)
+    router_advertisement_enabled: bool = attribute("RAEnabled", BOOLEAN, default=True)
+    static_address_enabled: bool = attribute("staticAddressEnabled", BOOLEAN, default=True)
+    privacy_mode_enabled: bool = attribute("privacyModeEnabled", BOOLEAN, default=True)
+    mdns_enabled: bool = attribute("mDNSEnabled", BOOLEAN, default=True)
+    dynamic_dns_enabled: bool = attribute("dynamicDNSEnabled", BOOLEAN, default=True)
+    ping_enabled: bool = attribute("pingEnabled", BOOLEAN, default=True)
+
+
+class Network(Element):
+    ipv4: IPv4 | None = child("IPv4", IPv4, default=None)
+    ipv6: IPv6 | None = child("IPv6", IPv6, default=None)
+
+
+class AuthenticationMechanism(Element):
+    has_extensions = True
+
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+
+
+class Service(Element):
+    """A part of the web server that can be turned on and off.
+
+    LXI Security defines the names Human-Interface, API-LXISecurity and API-Device.
+    """
+
+    has_extensions = True
+
+    name: str = attribute("name", STRING)
+    enabled: bool = attribute("enabled", BOOLEAN)
+    basic: AuthenticationMechanism | None = child("Basic", AuthenticationMechanism, default=None)
+    digest: AuthenticationMechanism | None = child("Digest", AuthenticationMechanism, default=None)
+
+
+class HTTP(Element):
+    operation: str = attribute("operation", _OPERATION, default="enable")
+    """enable, disable, or redirectAll to send clients to HTTPS."""
+    port: int = attribute("port", PORT, default=80)
+    services: Sequence[Service] = children("Service", Service, default=())
+
+
+class HTTPS(Element):
+    port: int = attribute("port", PORT, default=443)
+    client_authentication_required: bool = attribute(
+        "clientAuthenticationRequired", BOOLEAN, default=False
+    )
+    services: Sequence[Service] = children("Service", Service, default=())
+
+
+class SCPIRaw(Element):
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+    port: int = attribute("port", PORT, default=5025)
+    capability: int | None = attribute("capability", INTEGER, default=None)
+    """How many of them the device can have. Only the device sets it."""
+
+
+class Telnet(Element):
+    has_extensions = True
+
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+    port: int = attribute("port", PORT, default=5024)
+    tls_required: bool = attribute("TLSRequired", BOOLEAN, default=False)
+    client_authentication_required: bool = attribute(
+        "clientAuthenticationRequired", BOOLEAN, default=False
+    )
+    capability: int | None = attribute("capability", INTEGER, default=None)
+
+
+class SCPITLS(Element):
+    port: int = attribute("port", PORT)
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+    client_authentication_required: bool = attribute(
+        "clientAuthenticationRequired", BOOLEAN, default=False
+    )
+    capability: int | None = attribute("capability", INTEGER, default=None)
+
+
+class HiSLIPMechanisms(Element):
+    """How HiSLIP clients can log in."""
+
+    has_extensions = True
+
+    anonymous: AuthenticationMechanism | None = child(
+        "ANONYMOUS", AuthenticationMechanism, default=None
+    )
+    plain: AuthenticationMechanism | None = child("PLAIN", AuthenticationMechanism, default=None)
+    scram: AuthenticationMechanism | None = child("SCRAM", AuthenticationMechanism, default=None)
+    mtls: AuthenticationMechanism | None = child("MTLS", AuthenticationMechanism, default=None)
+
+
+class HiSLIP(Element):
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+    port: int = attribute("port", PORT, default=4880)
+    must_start_encrypted: bool = attribute("mustStartEncrypted", BOOLEAN, default=False)
+    encryption_mandatory: bool = attribute("encryptionMandatory", BOOLEAN, default=False)
+    mechanisms: HiSLIPMechanisms | None = child(
+        "ClientAuthenticationMechanisms", HiSLIPMechanisms, default=None
+    )
+
+
+class VXI11(Element):
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+
+
+class Interface(Element):
+    """A network interface, and what can be reached there."""
+
+    has_extensions = True
+
+    name: str = attribute("name", STRING, default="LXI")
+    lxi_conformant: str | None = attribute("LXIConformant", STRING, default=None)
+    """The LXI specifications that the interface follows. Only the device sets it."""
+    enabled: bool = attribute("enabled", BOOLEAN, default=True)
+    unsecure_mode: bool | None = attribute("unsecureMode", BOOLEAN, default=None)
+    """True if something does not fulfil LXI Security. Only the device sets it."""
+    other_unsecure_protocols_enabled: bool = attribute(
+        "otherUnsecureProtocolsEnabled", BOOLEAN, default=True
+    )
+    network: Network | None = child("Network", Network, default=None)
+    http: Sequence[HTTP] = children("HTTP", HTTP, default=())
+    https: Sequence[HTTPS] = children("HTTPS", HTTPS, default=())
+    scpi_raw: Sequence[SCPIRaw] = children("SCPIRaw", SCPIRaw, default=())
+    telnet: Sequence[Telnet] = children("Telnet", Telnet, default=())
+    scpi_tls: Sequence[SCPITLS] = children("SCPITLS", SCPITLS, default=())
+    hislip: HiSLIP | None = child("HiSLIP", HiSLIP, default=None)
+    vxi11: VXI11 | None = child("VXI11", VXI11, default=None)
+
+    @override
+    def check(self) -> None:
+        for ports in (
+            [server.port for server in self.http],
+            [server.port for server in self.https],
+            [server.port for server in self.scpi_raw],
+            [server.port for server in self.telnet],
+            [server.port for server in self.scpi_tls],
+        ):
+            _check_unique("port", ports)
+
+
+class CertificateThumbprint(Element):
+    thumbprint: bytes = attribute("thumbPrint", _BASE64)
+    hash: str = attribute("hash", STRING, default="SHA-256")
+
+
+class ClientCertificates(Element):
+    """The certificates that the device accepts from clients."""
+
+    root_certificates: Sequence[str] = children("RootCertPEM", default=())
+    thumbprints: Sequence[CertificateThumbprint] = children(
+        "CertThumbprint", CertificateThumbprint, default=()
+    )
+
+
+class ClientCredential(Element):
+    user: str | None = attribute("user", STRING, default=None)
+    password: str | None = attribute("password", STRING, default=None, repr=False)
+    api_access: bool | None = attribute("APIAccess", BOOLEAN, default=None)
+    """Whether the user can change the settings with the LXI API. None means no."""
+
+
+class ClientAuthentication(Element):
+    """The users of the device. A device never tells the passwords."""
+
+    has_extensions = True
+
+    scram_hash_iteration_count: int | None = attribute(
+        "scramHashIterationCount", INTEGER, default=None
+    )
+    scram_channel_binding_required: bool | None = attribute(
+        "scramChannelBindingRequired", BOOLEAN, default=None
+    )
+    credentials: Sequence[ClientCredential] = children(
+        "ClientCredential", ClientCredential, default=()
+    )
+    certificates: ClientCertificates | None = child(
+        "ClientCertAuthentication", ClientCertificates, default=None
+    )
+
+
+class CommonConfiguration(Document):
+    """The settings that can be the same for all devices of a system."""
+
+    root_name = "LXICommonConfiguration"
+
+    hsm_present: bool = attribute("HSMPresent", BOOLEAN)
+    """True if special hardware protects the private keys. Only the device sets it."""
+    strict: bool | None = attribute("strict", BOOLEAN, default=None)
+    """True if a client does not want the device to ignore protocols that it does not have."""
+    interfaces: Sequence[Interface] = children("Interface", Interface, default=())
+    client_authentication: ClientAuthentication | None = child(
+        "ClientAuthentication", ClientAuthentication, default=None
+    )
+
+    @override
+    def check(self) -> None:
+        if not self.interfaces:
+            raise DocumentError("There must be at least one Interface")
+        _check_unique("name", [interface.name for interface in self.interfaces])
+
+
+class IPv4Addresses(Element):
+    has_extensions = True
+
+    address: str | None = attribute("address", STRING, default=None)
+    subnet_mask: str | None = attribute("subnetMask", STRING, default=None)
+    gateway: str | None = attribute("gateway", STRING, default=None)
+    dns1: str | None = attribute("dns1", STRING, default=None)
+    dns2: str | None = attribute("dns2", STRING, default=None)
+
+
+class IPv6Address(Element):
+    address: str = attribute("address", STRING)
+    router: str | None = attribute("router", STRING, default=None)
+    dns: str | None = attribute("dns", STRING, default=None)
+
+
+class IPv6Addresses(Element):
+    has_extensions = True
+
+    static: Sequence[IPv6Address] = children("StaticAddress", IPv6Address, default=())
+    link_local: IPv6Address | None = child("LinkLocalAddress", IPv6Address, default=None)
+    global_: Sequence[IPv6Address] = children("GlobalAddress", IPv6Address, default=())
+
+
+class DeviceSpecificConfiguration(Document):
+    """The settings that each device has for itself."""
+
+    root_name = "LXIDeviceSpecificConfiguration"
+    has_extensions = True
+
+    name: str | None = attribute("name", STRING, default=None)
+    """The name of the interface."""
+    ipv4: IPv4Addresses | None = child("IPv4Device", IPv4Addresses, default=None)
+    ipv6: IPv6Addresses | None = child("IPv6Device", IPv6Addresses, default=None)
+
+
+def read_schema(document: type[Document]) -> bytes:
+    """Return the schema, which the device has to serve at document.schema_path()."""
+    schemas = resources.files("lxi_host") / "schemas"
+    return (schemas / document.root_name / "1.0.xsd").read_bytes()
+
+
+def _check_unique(name: str, values: Sequence[Hashable]) -> None:
+    if len(set(values)) != len(values):
+        raise DocumentError(f"Two elements have the same {name}")
