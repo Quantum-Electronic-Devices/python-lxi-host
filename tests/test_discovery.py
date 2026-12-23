@@ -142,3 +142,30 @@ def test_error_while_announcing(monkeypatch):
         await device.close()
 
     run(scenario())
+
+
+@pytest.mark.parametrize("hostnames", [("lxi-test-h",) * 2, ("lxi-test-h", "lxi-test-i")])
+def test_devices_that_start_at_the_same_moment(hostnames, monkeypatch):
+    # Without this, a random delay hides the problem most of the time
+    monkeypatch.setattr("zeroconf._core._PROBE_RANDOM_DELAY_INTERVAL", (0, 0))
+
+    async def scenario():
+        first = announcement("LXI test H", hostnames[0])
+        second = announcement("LXI test H", hostnames[1], 2)
+        try:
+            await asyncio.gather(first.start(), second.start())
+            # Both see the same, so they agree on who keeps the name
+            assert (first.service_name, second.service_name) == ("LXI test H-2", "LXI test H")
+            assert second.hostname == hostnames[1]
+            assert first.hostname == (
+                "lxi-test-h-2" if hostnames[0] == hostnames[1] else "lxi-test-h"
+            )
+            for device, address in (first, "192.0.2.1"), (second, "192.0.2.2"):
+                for service_type in ("_lxi._tcp", "_http._tcp"):
+                    info = await look_up(device.service_name, service_type)
+                    assert info.server == f"{device.hostname}.local."
+                    assert info.parsed_addresses() == [address]
+        finally:
+            await asyncio.gather(first.close(), second.close())
+
+    run(scenario())
