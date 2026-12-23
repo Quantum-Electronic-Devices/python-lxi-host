@@ -1,6 +1,7 @@
 """SCPI over a raw TCP connection: each line is a message, and each answer is a line."""
 
 import asyncio
+from typing import override
 
 from .._server import StreamServer
 from .errors import ScpiError
@@ -29,6 +30,7 @@ class TcpServer(StreamServer):
         super().__init__(host, port, buffer_size=max_message_length)
         self._instrument = instrument
 
+    @override
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         session = Session(self._instrument)
         while True:

@@ -5,7 +5,7 @@ import logging
 import secrets
 import weakref
 from collections.abc import Mapping
-from typing import NamedTuple
+from typing import NamedTuple, override
 
 from .._server import StreamServer
 from ..scpi import Instrument, ScpiError, Session
@@ -64,6 +64,7 @@ class HislipServer(StreamServer):
             weakref.WeakKeyDictionary()
         )
 
+    @override
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # A client opens two connections: first the synchronous channel for the commands and
         # answers, then the asynchronous one for everything that must not wait for them.
