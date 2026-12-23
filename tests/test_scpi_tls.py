@@ -72,8 +72,7 @@ def test_reload_certificate(instrument, authority, context, tmp_path):
 
     first = write(trustme.KeyType.ECDSA)
     server = TcpServer(instrument, "127.0.0.1", 0, certificate=paths[0], key=paths[1])
-    with pytest.raises(RuntimeError, match="not started"):
-        server.reload_certificate()
+    server.reload_certificate()  # Changes nothing before the start
 
     async def main():
         assert await ask_identity(server, context) == (IDENTITY, first)
@@ -114,6 +113,8 @@ def test_close_during_the_handshake(instrument, files, context, monkeypatch):
 
 
 def test_wrong_certificate(instrument, files, tmp_path):
+    with pytest.raises(RuntimeError, match="no certificate"):
+        TcpServer(instrument).reload_certificate()
     with pytest.raises(ValueError, match="belong together"):
         TcpServer(instrument, certificate=files[0])
     server = TcpServer(instrument, "127.0.0.1", 0, certificate=tmp_path / "missing", key=files[1])

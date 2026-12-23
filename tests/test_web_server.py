@@ -259,6 +259,7 @@ def test_reload_certificate(authority, client_context, tmp_path, http2):
         server = WebServer(
             WebApp(identify), *paths, "127.0.0.1", 0, redirect_port=None, http2=http2
         )
+        server.reload_certificate()  # Changes nothing before the start
         await server.start()
         writers = []
         try:

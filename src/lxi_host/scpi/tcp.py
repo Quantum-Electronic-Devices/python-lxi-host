@@ -56,9 +56,12 @@ class TcpServer(StreamServer):
 
         Raises an OSError if this is not possible. Then the server keeps the old certificate.
         """
-        if self._tls is None or self._certificate is None or self._key is None:
-            raise RuntimeError("The server was not started with a certificate")
-        self._tls.replace(create_ssl_context(self._certificate, self._key))
+        if self._certificate is None or self._key is None:
+            raise RuntimeError("The server has no certificate")
+        context = create_ssl_context(self._certificate, self._key)
+        # start() reads the files anyway
+        if self._tls is not None:
+            self._tls.replace(context)
 
     @override
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

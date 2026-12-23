@@ -11,7 +11,7 @@ from typing import Any, override
 
 import uvicorn
 
-from .._tls import create_ssl_context
+from .._tls import ReplaceableContext, create_ssl_context
 from .app import Receive, Scope, Send, get_host
 
 DEFAULT_PORT = 443
@@ -52,7 +52,7 @@ class WebServer:
         self._port = port
         self._redirect_port = redirect_port
         self._http2 = http2
-        self._ssl_context: ssl.SSLContext | None = None
+        self._tls: ReplaceableContext | None = None
         self._server: _Server | None = None
         self._redirect_server: _Server | None = None
 
@@ -74,8 +74,8 @@ class WebServer:
         if self._server is not None:
             raise RuntimeError("The server is already running")
         options = {"http": "zttp", "http2": True} if self._http2 else {"http": "h11"}
-        context = self._ssl_context = self._create_ssl_context()
-        context.sni_callback = self._use_newest_context
+        self._tls = ReplaceableContext(self._create_ssl_context())
+        context = self._tls.listening
         config = _config(self._app, ssl_context_factory=lambda *_: context, **options)
         config.load()
         try:
@@ -94,15 +94,10 @@ class WebServer:
 
         Raises an OSError if this is not possible. Then the server keeps the old certificate.
         """
-        self._ssl_context = self._create_ssl_context()
-
-    def _use_newest_context(
-        self, connection: ssl.SSLObject | ssl.SSLSocket, name: str | None, context: ssl.SSLContext
-    ) -> None:
-        # Python calls this at the start of each connection. The server itself can't be given
-        # another context while it runs.
-        assert self._ssl_context is not None
-        connection.context = self._ssl_context
+        context = self._create_ssl_context()
+        # start() reads the files anyway
+        if self._tls is not None:
+            self._tls.replace(context)
 
     async def close(self) -> None:
         """Stop to listen, finish the requests that are running and end all connections."""
