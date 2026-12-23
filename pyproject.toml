@@ -17,6 +17,10 @@ classifiers = [
     "Programming Language :: Python :: 3",
 ]
 
+[project.optional-dependencies]
+# For lxi_host.web.server
+web = ["uvicorn>=0.58"]
+
 [project.urls]
 Repository = "https://github.com/Quantum-Electronic-Devices/python-lxi-host"
 
@@ -24,7 +28,7 @@ Repository = "https://github.com/Quantum-Electronic-Devices/python-lxi-host"
 # After a change here or in dependencies, update requirements-dev.txt (see README.md)
 build = ["setuptools>=77"]
 lint = ["ruff~=0.14"]
-test = ["pytest~=9.0", "xmlschema~=4.0"]
+test = ["pytest~=9.0", "trustme~=1.2", "xmlschema~=4.0"]
 
 [tool.setuptools.package-data]
 lxi_host = ["py.typed", "schemas/*/*.xsd"]

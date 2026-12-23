@@ -35,7 +35,22 @@ app = WebApp(identify, logo=Path("lxi-logo.png"))
 
 `app` is an ASGI application with the LXI welcome page at `/lxi` and the identification document at
 `/lxi/identification`. An ASGI server can run it alone or next to other pages, for example those of
-Django. LXI requires HTTPS on port 443.
+Django.
+
+LXI requires HTTPS on port 443. `WebServer` provides it inside the program, with
+[uvicorn](https://uvicorn.dev/). It needs the extra `web` of this package, and a certificate with its
+key:
+
+```python
+from lxi_host.web.server import WebServer
+
+server = WebServer(app, certificate=Path("device.crt"), key=Path("device.key"))
+await server.start()
+...
+await server.close()
+```
+
+Linux only lets programs with the right to do so listen on ports below 1024.
 
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
 is not part of this library.
@@ -111,7 +126,7 @@ Python 3.11 or newer on Linux or Windows.
 this package should pin its libraries in the same way. After a change of the dependencies in
 `pyproject.toml`, or to get newer versions, write the file again with [uv](https://docs.astral.sh/uv/):
 
-    uv pip compile pyproject.toml --group build --group lint --group test --universal --python-version 3.11 --generate-hashes --upgrade -o requirements-dev.txt
+    uv pip compile pyproject.toml --extra web --group build --group lint --group test --universal --python-version 3.11 --generate-hashes --upgrade -o requirements-dev.txt
 
 ## Specifications
 
