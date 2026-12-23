@@ -1,13 +1,15 @@
-"""A HiSLIP server (IVI-6.1). So far it has the synchronized mode, without locking and login."""
+"""A HiSLIP server (IVI-6.1). So far it has the synchronized mode, without encryption and login."""
 
 import asyncio
 import logging
 import secrets
+import weakref
 from collections.abc import Mapping
 from typing import NamedTuple
 
 from .._server import StreamServer
 from ..scpi import Instrument, ScpiError, Session
+from .lock import InstrumentLock, LockResult, Signal
 from .messages import (
     ErrorCode,
     FatalErrorCode,
@@ -21,10 +23,14 @@ DEFAULT_PORT = 4880
 # Major and minor version. Version 2.0 adds encryption and login.
 PROTOCOL_VERSION = 0x0101
 
+_FIRST_ID = 0xFFFFFF00
 _HEADER_SIZE = 16
 _MAX_ASYNC_PAYLOAD = 1024
 _MAX_QUEUED_MESSAGES = 16
 _MAX_REMOTE_LOCAL_CODE = 6
+# The control codes of AsyncLock
+_RELEASE = 0
+_REQUEST = 1
 _SETUP_TIMEOUT = 10
 _CLOSE_TIMEOUT = 5
 
@@ -54,6 +60,9 @@ class HislipServer(StreamServer):
         self._max_message_length = max_message_length
         self._max_clients = max_clients
         self._clients: dict[int, _Client] = {}
+        self._locks: weakref.WeakKeyDictionary[Instrument, InstrumentLock] = (
+            weakref.WeakKeyDictionary()
+        )
 
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # A client opens two connections: first the synchronous channel for the commands and
@@ -95,7 +104,8 @@ class HislipServer(StreamServer):
         session_id = secrets.randbelow(1 << 16)
         while session_id in self._clients:
             session_id = secrets.randbelow(1 << 16)
-        client = _Client(Session(instrument), reader, writer, self._max_message_length)
+        lock = self._locks.setdefault(instrument, InstrumentLock())
+        client = _Client(Session(instrument), lock, reader, writer, self._max_message_length)
         self._clients[session_id] = client
         try:
             version = min(message.parameter >> 16, PROTOCOL_VERSION)
@@ -128,12 +138,14 @@ class _Client:
     def __init__(
         self,
         session: Session,
+        lock: InstrumentLock,
         reader: asyncio.StreamReader,
         writer: asyncio.StreamWriter,
         max_message_length: int,
     ) -> None:
         self._session = session
         self._status = session.status
+        self._lock = lock
         self._reader = reader
         self._writer = writer
         self._async_writer: asyncio.StreamWriter | None = None
@@ -146,6 +158,13 @@ class _Client:
         self._clears = 0
         self._is_clearing = False
         self._last_id: int | None = None
+        self._is_closed = False
+
+        # The lock request that waits for its answer
+        self._lock_task: asyncio.Task[None] | None = None
+        self._lock_request: Message | None = None
+        self._completed_id: int | None = None
+        self._progress = Signal()
 
     @property
     def is_complete(self) -> bool:
@@ -158,12 +177,19 @@ class _Client:
         setup_timer = asyncio.get_running_loop().call_later(_SETUP_TIMEOUT, self._check_setup)
         try:
             await self._read_synchronous()
+            self._is_closed = True
+            self._lock.signal.notify()
             await self._queue.put(None)
             await runner
         finally:
             setup_timer.cancel()
             runner.cancel()
             await asyncio.gather(runner, return_exceptions=True)
+            if self._lock_task is not None:
+                self._lock_task.cancel()
+                await asyncio.gather(self._lock_task, return_exceptions=True)
+            while self._lock.is_held_by(self):
+                self._lock.release(self)
             if self._async_writer is not None:
                 self._async_writer.close()
 
@@ -224,13 +250,15 @@ class _Client:
             if message.type is MessageType.DEVICE_CLEAR_COMPLETE:
                 program.clear()
                 is_too_long = False
+                self._completed_id = None
                 # The client proposes a mode. There is only the synchronized one, which is 0.
                 await self._send(self._writer, Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE))
                 continue
-            if entry.clears != self._clears:
+            if not await self._may_run(entry):
                 continue
             if message.type is MessageType.TRIGGER:
                 await self._run("*TRG", message.parameter)
+                self._complete(message.parameter)
                 continue
             program += message.payload
             if entry.is_incomplete or len(program) > self._max_message_length:
@@ -244,6 +272,31 @@ class _Client:
                 program.clear()
                 is_too_long = False
                 await self._run(text, message.parameter)
+            self._complete(message.parameter)
+
+    async def _may_run(self, entry: _Entry) -> bool:
+        """Wait while another client has locked the instrument.
+
+        Return False if the message is obsolete, because of a device clear or because the client is
+        gone. The one who has the lock would not expect a command from someone who has given up.
+        """
+        await self._lock.signal.wait_for(
+            lambda: (
+                not self._lock.is_blocked(self) or self._is_closed or entry.clears != self._clears
+            )
+        )
+        return entry.clears == self._clears and not self._lock.is_blocked(self)
+
+    def _complete(self, message_id: int) -> None:
+        self._completed_id = message_id
+        self._progress.notify()
+
+    def _is_completed(self, message_id: int) -> bool:
+        if self._completed_id is None:
+            # Before its first message, a client sends 0xFFFFFEFE, and some send 0
+            return message_id in (_FIRST_ID - 2, 0)
+        # The numbers start again at 0 after the highest one
+        return (self._completed_id - message_id) & 0xFFFFFFFF < 1 << 31
 
     async def _next_entry(self) -> _Entry | None:
         entry, self._interrupting = self._interrupting, None
@@ -355,8 +408,19 @@ class _Client:
                 self._clears += 1
                 self._is_clearing = True
                 self._session.device_clear()
+                self._end_lock_request()
+                self._lock.signal.notify()
                 self._status.message_available = False
                 return Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE)
+            case MessageType.ASYNC_LOCK:
+                self._start_lock_request(message)
+                return None
+            case MessageType.ASYNC_LOCK_INFO:
+                return Message(
+                    MessageType.ASYNC_LOCK_INFO_RESPONSE,
+                    int(self._lock.is_exclusive),
+                    self._lock.holder_count,
+                )
             case MessageType.ASYNC_REMOTE_LOCAL_CONTROL:
                 # There is no front panel that could be locked
                 if message.control_code > _MAX_REMOTE_LOCAL_CODE:
@@ -368,6 +432,44 @@ class _Client:
             case _:
                 _handle_other(message)
                 return None
+
+    def _start_lock_request(self, message: Message) -> None:
+        if message.control_code not in (_RELEASE, _REQUEST):
+            raise HislipError(
+                ErrorCode.UNKNOWN_CONTROL_CODE, f"Unknown control code {message.control_code}"
+            )
+        if self._lock_request is not None:
+            raise HislipError(ErrorCode.UNIDENTIFIED, "The last lock request is not finished")
+        # A task of its own, because the client can ask for other things while it waits
+        self._lock_request = message
+        self._lock_task = asyncio.create_task(self._run_lock_request(message))
+
+    async def _run_lock_request(self, message: Message) -> None:
+        if message.control_code == _REQUEST:
+            # The parameter is the time to wait in milliseconds
+            result = await self._lock.acquire(self, message.payload, message.parameter / 1000)
+        elif not self._lock.is_held_by(self):
+            result = LockResult.ERROR
+        else:
+            # The parameter is the last message that needs the lock. It can still be on its way.
+            await self._progress.wait_for(lambda: self._is_completed(message.parameter))
+            result = self._lock.release(self)
+        self._lock_request = None
+        await self._send(self._async_writer, Message(MessageType.ASYNC_LOCK_RESPONSE, result))
+
+    def _end_lock_request(self) -> None:
+        """Finish the lock request because of a device clear."""
+        message, self._lock_request = self._lock_request, None
+        if message is None:
+            return
+        assert self._lock_task is not None and self._async_writer is not None
+        self._lock_task.cancel()
+        if message.control_code == _RELEASE:
+            # HiSLIP does not want a confirmation in this case
+            self._lock.release(self)
+        else:
+            response = Message(MessageType.ASYNC_LOCK_RESPONSE, LockResult.FAILED)
+            self._async_writer.write(bytes(response))
 
 
 def _handle_other(message: Message) -> None:

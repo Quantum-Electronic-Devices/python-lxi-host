@@ -70,6 +70,9 @@ server = HislipServer({"hislip0": instrument, "hislip1": other_instrument})
 await server.start()
 ```
 
+A HiSLIP client can lock an instrument. This keeps out the other clients of the same server, but not
+those of a `TcpServer`.
+
 A command that is running is never cut off by its client, neither by a lost connection nor by a HiSLIP
 device clear. A device clear only drops the commands that have not started yet.
 
