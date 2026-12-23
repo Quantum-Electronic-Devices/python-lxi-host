@@ -2,11 +2,14 @@
 
 import re
 from collections.abc import Awaitable, Callable, MutableMapping
+from http import HTTPStatus
+from importlib import resources
 from pathlib import Path
 from typing import Any, NamedTuple
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
 from .pages import read_logo, welcome_page
+from .problem import PROBLEM_SCHEMA_PATH, problem_details
 
 type Scope = MutableMapping[str, Any]
 type Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
@@ -53,6 +56,7 @@ class WebApp:
             "/lxi/identification": self._identification,
             SCHEMA_PATH: self._schema,
             _OLD_SCHEMA_PATH: self._schema,
+            PROBLEM_SCHEMA_PATH: self._problem_schema,
         }
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
@@ -84,13 +88,13 @@ class WebApp:
     def _respond(self, scope: Scope) -> _Response:
         handler = self._routes.get(scope["path"])
         if handler is None:
-            return _text(404, "Not found")
+            return _problem(404, "There is no such page")
         if scope["method"] not in ("GET", "HEAD"):
-            return _text(405, "Method not allowed", {"Allow": "GET, HEAD"})
+            return _problem(405, "Only GET and HEAD are allowed", {"Allow": "GET, HEAD"})
         return handler(scope)
 
     def _redirect(self, scope: Scope) -> _Response:
-        return _text(307, "The LXI welcome page is at /lxi", {"Location": "/lxi"})
+        return _Response(307, "text/plain", b"", {"Location": "/lxi"})
 
     def _welcome(self, scope: Scope) -> _Response:
         page = welcome_page(self._identify(), self._logo)
@@ -99,16 +103,21 @@ class WebApp:
     def _identification(self, scope: Scope) -> _Response:
         host = get_host(scope)
         if host is None:
-            return _text(400, "The Host header is missing or not valid")
+            return _problem(400, "The Host header is missing or not valid")
         document = self._identify().to_xml(f"{scope['scheme']}://{host}")
         return _Response(200, "text/xml", document, {"Cache-Control": "no-store"})
 
     def _schema(self, scope: Scope) -> _Response:
         return _Response(200, "text/xml", read_schema(), {})
 
+    def _problem_schema(self, scope: Scope) -> _Response:
+        schema = resources.files("lxi_host") / "schemas" / "LXIProblemDetails" / "1.0.xsd"
+        return _Response(200, "text/xml", schema.read_bytes(), {})
 
-def _text(status: int, text: str, headers: dict[str, str] | None = None) -> _Response:
-    return _Response(status, "text/plain; charset=utf-8", text.encode(), headers or {})
+
+def _problem(status: int, detail: str, headers: dict[str, str] | None = None) -> _Response:
+    document = problem_details(HTTPStatus(status).phrase, detail)
+    return _Response(status, "application/xml", document, headers or {})
 
 
 def get_host(scope: Scope) -> str | None:
