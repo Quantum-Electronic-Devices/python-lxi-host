@@ -1,0 +1,62 @@
+"""The connection of one client to an instrument."""
+
+import logging
+
+from .errors import ErrorQueue, ScpiError
+from .instrument import Context, Instrument
+from .parameters import ArbitraryText, format_value
+from .parser import Unit, parse
+
+_logger = logging.getLogger(__name__)
+
+
+class Session:
+    """Runs the messages of one client. Each client has its own error queue.
+
+    The network server sets the user once the client has logged in.
+    """
+
+    def __init__(self, instrument: Instrument, user: str | None = None) -> None:
+        self.instrument = instrument
+        self.user = user
+        self.errors = ErrorQueue()
+
+    async def execute(self, message: str) -> str | None:
+        """Run the commands of a message in order. Return the answers, or None if there are none.
+
+        After a command that can't be understood, the rest of the message is ignored. After one
+        that can't be carried out, the message continues. IEEE 488.2 allows both.
+        """
+        answers: list[str] = []
+        try:
+            for unit in parse(message):
+                try:
+                    if unit.is_query and answers and isinstance(answers[-1], ArbitraryText):
+                        raise ScpiError(-440)
+                    answer = await self._run(unit)
+                except ScpiError as error:
+                    if error.is_command_error:
+                        raise
+                    self.errors.push(error)
+                else:
+                    if answer is not None:
+                        answers.append(answer)
+        except ScpiError as error:
+            self.errors.push(error)
+        return ";".join(answers) if answers else None
+
+    async def _run(self, unit: Unit) -> str | None:
+        command, suffixes = self.instrument.find(unit.header)
+        values = command.parse(unit.parameters)
+        context = Context(self.instrument, self.user, self.errors, suffixes)
+        try:
+            result = await command.handler(context, *values)
+            if not command.is_query:
+                return None
+            return result if isinstance(result, ArbitraryText) else format_value(result)
+        except ScpiError:
+            raise
+        except Exception as error:
+            # The client must not see internals, and one bad command must not end the connection.
+            _logger.exception("The command %s failed", command.pattern)
+            raise ScpiError(-300, command.pattern) from error

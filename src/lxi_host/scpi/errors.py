@@ -1,0 +1,107 @@
+"""SCPI errors and the queue that a client reads them from (SCPI-99, chapter 21.8)."""
+
+from collections import deque
+
+NO_ERROR = '0,"No error"'
+
+# The standard errors that this library raises, and those that a command is likely to need.
+MESSAGES = {
+    -100: "Command error",
+    -101: "Invalid character",
+    -102: "Syntax error",
+    -103: "Invalid separator",
+    -104: "Data type error",
+    -108: "Parameter not allowed",
+    -109: "Missing parameter",
+    -110: "Command header error",
+    -112: "Program mnemonic too long",
+    -113: "Undefined header",
+    -114: "Header suffix out of range",
+    -120: "Numeric data error",
+    -123: "Exponent too large",
+    -124: "Too many digits",
+    -128: "Numeric data not allowed",
+    -131: "Invalid suffix",
+    -134: "Suffix too long",
+    -138: "Suffix not allowed",
+    -141: "Invalid character data",
+    -148: "Character data not allowed",
+    -151: "Invalid string data",
+    -158: "String data not allowed",
+    -168: "Block data not allowed",
+    -178: "Expression data not allowed",
+    -200: "Execution error",
+    -203: "Command protected",
+    -220: "Parameter error",
+    -221: "Settings conflict",
+    -222: "Data out of range",
+    -224: "Illegal parameter value",
+    -230: "Data corrupt or stale",
+    -240: "Hardware error",
+    -241: "Hardware missing",
+    -300: "Device-specific error",
+    -310: "System error",
+    -350: "Queue overflow",
+    -360: "Communication error",
+    -363: "Input buffer overrun",
+    -400: "Query error",
+    -410: "Query INTERRUPTED",
+    -420: "Query UNTERMINATED",
+    -430: "Query DEADLOCKED",
+    -440: "Query UNTERMINATED after indefinite response",
+}
+
+_MAX_TEXT_LENGTH = 255
+
+
+class ScpiError(Exception):
+    """An error that is reported to the client through its error queue.
+
+    Negative numbers are defined by SCPI, and their text is filled in. Positive numbers belong to
+    the instrument and need a text. The detail says what went wrong in this particular case.
+    """
+
+    def __init__(self, number: int, detail: str = "", *, text: str | None = None) -> None:
+        if text is None:
+            if number not in MESSAGES:
+                raise ValueError(f"SCPI error {number} needs a text")
+            text = MESSAGES[number]
+        self.number = number
+        self.text = f"{text};{detail}" if detail else text
+        super().__init__(f"{number}, {self.text}")
+
+    @property
+    def is_command_error(self) -> bool:
+        """True if the message could not be understood, as opposed to not be carried out."""
+        return -199 <= self.number <= -100
+
+    def __str__(self) -> str:
+        # The text can hold parts of what the client sent, so make it safe to send back.
+        text = "".join(char if " " <= char <= "~" else "?" for char in self.text)
+        text = text[:_MAX_TEXT_LENGTH].replace('"', '""')
+        return f'{self.number},"{text}"'
+
+
+class ErrorQueue:
+    """The errors that a client has not read yet, oldest first."""
+
+    def __init__(self, size: int = 20) -> None:
+        self._size = size
+        self._errors: deque[ScpiError] = deque()
+
+    def __len__(self) -> int:
+        return len(self._errors)
+
+    def push(self, error: ScpiError) -> None:
+        """Add an error. If the queue is full, "Queue overflow" replaces the newest one."""
+        if len(self._errors) >= self._size:
+            self._errors[-1] = ScpiError(-350)
+        else:
+            self._errors.append(error)
+
+    def pop(self) -> str:
+        """Remove the oldest error and return it in the format of SYSTem:ERRor?."""
+        return str(self._errors.popleft()) if self._errors else NO_ERROR
+
+    def clear(self) -> None:
+        self._errors.clear()

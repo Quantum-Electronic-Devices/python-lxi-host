@@ -1,0 +1,313 @@
+import asyncio
+import math
+
+import pytest
+
+from lxi_host.scpi import (
+    Boolean,
+    Choice,
+    ErrorQueue,
+    Identity,
+    Instrument,
+    Number,
+    ScpiError,
+    Session,
+    Text,
+)
+
+
+@pytest.fixture
+def instrument():
+    return Instrument(Identity("Maker", "Model 1", "42", "1.0"))
+
+
+def record(instrument, pattern, *parameters):
+    """Register a command that only notes how it was called."""
+    calls = []
+
+    @instrument.command(pattern, *parameters)
+    async def handler(context, *values):
+        calls.append((*context.suffixes, *values))
+
+    return calls
+
+
+def run(instrument, message, user=None):
+    """Send one message. Return the answer and the first error."""
+    session = Session(instrument, user)
+    return asyncio.run(session.execute(message)), session.errors.pop()
+
+
+def error_number(answer_and_error):
+    return int(answer_and_error[1].split(",")[0])
+
+
+def test_built_in_queries(instrument):
+    answer, error = run(instrument, ":syst:err?;VERS?;*IDN?\n")
+    assert answer == '0,"No error";1999.0;Maker,Model 1,42,1.0'
+    assert error == '0,"No error"'
+
+
+@pytest.mark.parametrize("field", ["", "a,b", "a;b", "a\nb", "ä", "x" * 60])
+def test_identity_rejects_what_breaks_the_answer(field):
+    with pytest.raises(ValueError):
+        Identity("Maker", field, "42", "1.0")
+
+
+@pytest.mark.parametrize(
+    ("header", "suffix"),
+    [("OUTP", 1), ("outp2", 2), ("OUTPUT12:STAT", 12), (":OUTP:STATE", 1)],
+)
+def test_spellings_of_a_command(instrument, header, suffix):
+    calls = record(instrument, "OUTPut#[:STATe]", Boolean())
+    assert run(instrument, f"{header} ON") == (None, '0,"No error"')
+    assert calls == [(suffix, True)]
+
+
+@pytest.mark.parametrize("header", ["OUTPU", "OUT", "OUTP:STA", "OUTP:STAT2", "OUTP?", "STAT"])
+def test_wrong_spellings(instrument, header):
+    calls = record(instrument, "OUTPut#[:STATe]", Boolean())
+    assert error_number(run(instrument, f"{header} ON")) == -113
+    assert calls == []
+
+
+def test_leading_part_can_be_optional(instrument):
+    calls = record(instrument, "[SOURce:]POWer", Number())
+    run(instrument, "POW 1;:SOUR:POW 2;POW 3")
+    assert calls == [(1,), (2,), (3,)]
+
+
+def test_command_after_semicolon_continues_at_the_same_level(instrument):
+    start = record(instrument, "FREQuency:STARt", Number("Hz"))
+    stop = record(instrument, "FREQuency:STOP", Number("Hz"))
+    assert error_number(run(instrument, "FREQ:STAR 3 MHZ;*CLS;STOP 5 MHZ;:FREQ:STOP 6")) == 0
+    assert (start, stop) == ([(3e6,)], [(5e6,), (6,)])
+    assert error_number(run(instrument, "FREQ:STAR 3;FREQ:STOP 5")) == -113
+
+
+def test_separators_inside_strings(instrument):
+    calls = record(instrument, "DISPlay:TEXT", Text(), Text())
+    run(instrument, """DISP:TEXT "a;b, ""c"" 'd'",'it''s'""")
+    assert calls == [("a;b, \"c\" 'd'", "it's")]
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("1", 1),
+        ("-1.5e1", -15),
+        (".5", 0.5),
+        ("20 mW", 0.02),
+        ("20MW", 0.02),
+        ("0.01 kw", 10),
+        ("MIN", -20),
+        ("maximum", 25),
+        ("DEF", 3),
+        ("1 e +1\0W", 10),
+        ("0" * 300 + "1", 1),
+        ("1E" + "0" * 5000 + "1", 10),
+    ],
+)
+def test_numbers(text, value):
+    assert Number("W", minimum=-20, maximum=25, default=3).parse(text) == value
+
+
+@pytest.mark.parametrize(
+    ("text", "number"),
+    [
+        ("26", -222),
+        ("-1", -222),
+        ("1E32000", -222),
+        ("1E-32000 W", 0),
+        ("1E32001", -123),
+        ("1E" + "9" * 5000, -123),
+        ("1" * 256, -124),
+        ("1 " + "W" * 13, -134),
+        ("1 V", -131),
+        ("1 XW", -131),
+        ("DEF", -148),
+        ("NAN", -148),
+        ("'1'", -158),
+        ("1.2.3", -120),
+        ("#H10", -120),
+    ],
+)
+def test_wrong_numbers(instrument, text, number):
+    record(instrument, "POWer", Number("W", minimum=0, maximum=25))
+    assert error_number(run(instrument, f"POW {text}")) == number
+
+
+def test_unit_not_allowed():
+    with pytest.raises(ScpiError, match="Suffix not allowed"):
+        Number().parse("1 W")
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("ON", True), ("off", False), ("0.4", False), ("0.5", True), ("2", True), ("-1", True)],
+)
+def test_booleans(text, value):
+    assert Boolean().parse(text) is value
+
+
+def test_choices():
+    choice = Choice("FIXed", "SWEep")
+    assert choice.parse("swe") == "SWEep"
+    assert choice.parse("FIXED") == "FIXed"
+    with pytest.raises(ScpiError, match="Invalid character data"):
+        choice.parse("FIXE")
+    with pytest.raises(ValueError):
+        Choice("FIXed", "FIX")
+
+
+def test_number_of_parameters(instrument):
+    calls = record(instrument, "RAMP", Number(), Number(optional=True))
+    run(instrument, "RAMP 1;RAMP 1,2")
+    assert calls == [(1,), (1, 2)]
+    assert error_number(run(instrument, "RAMP")) == -109
+    assert error_number(run(instrument, "RAMP 1,,2")) == -109
+    assert error_number(run(instrument, "RAMP 1,2,3")) == -108
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (True, "1"),
+        (3, "3"),
+        (1e-7, "1.0E-07"),
+        (1.5e30, "1.5E+30"),
+        (0.25, "0.25"),
+        (math.nan, "9.91E+37"),
+        (-math.inf, "-9.9E+37"),
+        ([1, 2.5, "FIX"], "1,2.5,FIX"),
+    ],
+)
+def test_answers(instrument, value, text):
+    @instrument.command("VALue?")
+    async def handler(context):
+        return value
+
+    assert run(instrument, "VAL?") == (text, '0,"No error"')
+
+
+def test_handler_decides_what_a_user_may_do(instrument):
+    @instrument.command("OUTPut", Boolean())
+    async def handler(context, state):
+        if context.user is None:
+            raise ScpiError(-203, "log in first")
+
+    assert run(instrument, "OUTP ON")[1] == '-203,"Command protected;log in first"'
+    assert run(instrument, "OUTP ON", user="alice")[1] == '0,"No error"'
+
+
+def test_message_ends_at_a_command_error_but_not_at_an_execution_error(instrument):
+    calls = record(instrument, "POWer", Number(maximum=5))
+    run(instrument, "POW 9;POW 1")
+    assert calls == [(1,)]
+    run(instrument, "NOPE;POW 2")
+    assert calls == [(1,)]
+    # What comes before the mistake is still carried out
+    run(instrument, "POW 3;POW 'x")
+    assert calls == [(1,), (3,)]
+
+
+def test_unexpected_exception_is_logged_and_hidden(instrument, caplog):
+    @instrument.command("FAIL?")
+    async def handler(context):
+        raise RuntimeError("secret")
+
+    answer, error = run(instrument, "FAIL?;*IDN?;")
+    assert answer == "Maker,Model 1,42,1.0"
+    assert error == '-300,"Device-specific error;FAIL?"'
+    assert "secret" in caplog.text
+
+
+def test_slow_command_does_not_block_other_clients(instrument):
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        @instrument.command("SLOW?")
+        async def slow(context):
+            started.set()
+            await release.wait()
+            return 1
+
+        waiting = asyncio.create_task(Session(instrument).execute("SLOW?"))
+        await started.wait()
+        assert await Session(instrument).execute("*IDN?") == "Maker,Model 1,42,1.0"
+        assert not waiting.done()
+        release.set()
+        assert await waiting == "1"
+
+    asyncio.run(asyncio.wait_for(scenario(), 5))
+
+
+def test_errors_belong_to_one_client(instrument):
+    async def scenario():
+        first, second = Session(instrument), Session(instrument)
+        await first.execute("NOPE")
+        assert await second.execute("SYST:ERR?") == '0,"No error"'
+        assert await first.execute("SYST:ERR?") == '-113,"Undefined header;:NOPE"'
+
+    asyncio.run(scenario())
+
+
+def test_nothing_can_be_asked_after_an_answer_without_an_end(instrument):
+    calls = record(instrument, "OUTPut", Boolean())
+    answer, error = run(instrument, "*IDN?;SYST:VERS?;:OUTP OFF")
+    assert answer == "Maker,Model 1,42,1.0"
+    assert error == '-440,"Query UNTERMINATED after indefinite response"'
+    assert calls == [(False,)]
+
+
+def test_empty_commands_are_allowed(instrument):
+    calls = record(instrument, "POWer", Number())
+    assert run(instrument, ";\x01POW\x02 1 ;; POW 2;\r\n") == (None, '0,"No error"')
+    assert calls == [(1,), (2,)]
+
+
+def test_words_have_at_most_12_characters(instrument):
+    assert error_number(run(instrument, "ABCDEFGHIJKL")) == -113
+    assert error_number(run(instrument, "ABCDEFGHIJKLM")) == -112
+    assert error_number(run(instrument, "OUTP" + 5000 * "1")) == -112
+    with pytest.raises(ValueError, match="longer than 12"):
+        record(instrument, "ABCDefghijklm")
+
+
+def test_error_queue_overflow():
+    queue = ErrorQueue(size=2)
+    for _ in range(3):
+        queue.push(ScpiError(-113))
+    assert [queue.pop() for _ in range(3)] == [
+        '-113,"Undefined header"',
+        '-350,"Queue overflow"',
+        '0,"No error"',
+    ]
+
+
+def test_error_text_is_safe_to_send():
+    assert str(ScpiError(7, 'a"\nä', text="Mine")) == '7,"Mine;a""??"'
+    with pytest.raises(ValueError):
+        ScpiError(7)
+
+
+@pytest.mark.parametrize("message", ["", " \n", ";", "*IDN?;", "1", "::A", "A::B", "*", "(", "A ("])
+def test_malformed_messages_never_raise(instrument, message):
+    run(instrument, message)
+
+
+@pytest.mark.parametrize("pattern", ["", "output", "[OUTPut]", "A::B", "OUTPut[:STATe", "A B"])
+def test_wrong_patterns(instrument, pattern):
+    with pytest.raises(ValueError):
+        record(instrument, pattern)
+
+
+def test_registering_mistakes(instrument):
+    record(instrument, "OUTPut[:STATe]")
+    with pytest.raises(ValueError, match="share :OUTP"):
+        record(instrument, "OUTPost")
+    with pytest.raises(ValueError, match="must come last"):
+        record(instrument, "RAMP", Number(optional=True), Number())
+    with pytest.raises(TypeError, match="async def"):
+        instrument.command("PLAIN")(lambda context: None)

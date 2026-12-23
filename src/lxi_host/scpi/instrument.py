@@ -1,0 +1,164 @@
+"""An instrument and the commands it understands."""
+
+import inspect
+import re
+from collections.abc import Awaitable, Callable
+from dataclasses import astuple, dataclass
+from itertools import product
+from typing import Any
+
+from .errors import ErrorQueue, ScpiError
+from .parameters import ArbitraryText, Parameter, split_mnemonic
+
+SCPI_VERSION = "1999.0"
+_MAX_IDENTITY_LENGTH = 72
+
+_COMMON_PATTERN = re.compile(r"\*[A-Z]+\??")
+_PATTERN = re.compile(r"(\[:?[A-Za-z]\w*#?:?\]|:?[A-Za-z]\w*#?)+\??", re.ASCII)
+_NODE = re.compile(r"(\[?):?([A-Za-z]\w*)(#?)", re.ASCII)
+
+
+@dataclass(frozen=True)
+class Identity:
+    """The answer to *IDN?. Use 0 for a serial number or firmware that is not known."""
+
+    manufacturer: str
+    model: str
+    serial_number: str
+    firmware: str
+
+    def __post_init__(self) -> None:
+        for field in astuple(self):
+            if not re.fullmatch(r"[ -~]+", field) or re.search(r"[,;]", field):
+                raise ValueError(f"{field!r} must be printable ASCII without comma or semicolon")
+        if len(str(self)) > _MAX_IDENTITY_LENGTH:
+            raise ValueError(f"{self} is longer than {_MAX_IDENTITY_LENGTH} characters")
+
+    def __str__(self) -> str:
+        return ",".join(astuple(self))
+
+
+@dataclass(frozen=True)
+class Context:
+    """Who sent a command, and how."""
+
+    instrument: "Instrument"
+    user: str | None
+    """The name of the logged-in user, or None if the client did not log in."""
+    errors: ErrorQueue
+    """The errors of this client."""
+    suffixes: tuple[int, ...] = ()
+    """The number for each # in the pattern of the command. It is 1 if the client left it out."""
+
+
+Handler = Callable[..., Awaitable[Any]]
+
+
+class Command:
+    """A pattern such as OUTPut#[:STATe], and the coroutine function to call for it."""
+
+    def __init__(self, pattern: str, parameters: tuple[Parameter, ...], handler: Handler) -> None:
+        self.pattern = pattern
+        self.handler = handler
+        self.is_query = pattern.endswith("?")
+        self._parameters = parameters
+        optional = [parameter.optional for parameter in parameters]
+        if optional != sorted(optional):
+            raise ValueError(f"{pattern}: optional parameters must come last")
+        self._required = optional.count(False)
+
+        end = "?" if self.is_query else ""
+        if _COMMON_PATTERN.fullmatch(pattern):
+            self.spellings = {pattern}
+            self._regex = re.compile(re.escape(pattern))
+            return
+        if not _PATTERN.fullmatch(pattern):
+            raise ValueError(f"{pattern!r} is not a valid command pattern")
+        nodes = []
+        regex = ""
+        for bracket, mnemonic, number in _NODE.findall(pattern):
+            forms = sorted({f":{form}" for form in split_mnemonic(mnemonic)})
+            node = f"(?:{'|'.join(forms)})" + (r"(\d{0,9})" if number else "")
+            regex += f"(?:{node})?" if bracket else node
+            nodes.append([*forms, ""] if bracket else forms)
+        self.spellings = {"".join(node) + end for node in product(*nodes)}
+        if end in self.spellings:
+            raise ValueError(f"{pattern!r} needs a part that is not optional")
+        self._regex = re.compile(regex + re.escape(end), re.ASCII)
+
+    def match(self, header: str) -> tuple[int, ...] | None:
+        """Return the numeric suffixes if the header belongs to this command, or else None."""
+        match = self._regex.fullmatch(header)
+        return None if match is None else tuple(int(suffix or 1) for suffix in match.groups())
+
+    def parse(self, texts: list[str]) -> list[Any]:
+        """Return the values of the parameters. Optional ones that are missing are left out."""
+        if len(texts) > len(self._parameters):
+            raise ScpiError(-108, texts[len(self._parameters)])
+        if len(texts) < self._required:
+            raise ScpiError(-109)
+        return [
+            parameter.parse(text) for parameter, text in zip(self._parameters, texts, strict=False)
+        ]
+
+
+class Instrument:
+    """The commands of one instrument. All its clients share it, each through its own Session."""
+
+    def __init__(self, identity: Identity) -> None:
+        self.identity = identity
+        self._commands: list[Command] = []
+        self.command("*IDN?")(_identify)
+        self.command("*CLS")(_clear)
+        self.command("SYSTem:ERRor[:NEXT]?")(_next_error)
+        self.command("SYSTem:VERSion?")(_version)
+
+    def command(self, pattern: str, *parameters: Parameter) -> Callable[[Handler], Handler]:
+        """Call the decorated coroutine function when a client sends this command.
+
+        In the pattern, upper case letters are the short form, brackets mark a part that can be
+        left out, and # marks a numeric suffix: OUTPut#[:STATe]. It ends in ? for a query.
+
+        The function is called with a Context and the value of each parameter. A query returns a
+        number, a bool, a str, a list of them, or ArbitraryText. To report an error, raise a
+        ScpiError.
+
+        Commands of different clients run at the same time, so the function has to use a lock
+        where the hardware needs one. It must not block: use asyncio.to_thread() for blocking code.
+        """
+
+        def register(handler: Handler) -> Handler:
+            if not inspect.iscoroutinefunction(handler):
+                raise TypeError(f"The function for {pattern} must be defined with async def")
+            command = Command(pattern, parameters, handler)
+            for other in self._commands:
+                if shared := command.spellings & other.spellings:
+                    raise ValueError(f"{pattern} and {other.pattern} share {min(shared)}")
+            self._commands.append(command)
+            return handler
+
+        return register
+
+    def find(self, header: str) -> tuple[Command, tuple[int, ...]]:
+        """Return the command for a complete header, and its numeric suffixes."""
+        for command in self._commands:
+            suffixes = command.match(header)
+            if suffixes is not None:
+                return command, suffixes
+        raise ScpiError(-113, header)
+
+
+async def _identify(context: Context) -> ArbitraryText:
+    return ArbitraryText(context.instrument.identity)
+
+
+async def _clear(context: Context) -> None:
+    context.errors.clear()
+
+
+async def _next_error(context: Context) -> str:
+    return context.errors.pop()
+
+
+async def _version(context: Context) -> str:
+    return SCPI_VERSION
