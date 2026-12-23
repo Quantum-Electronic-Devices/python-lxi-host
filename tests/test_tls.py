@@ -16,7 +16,7 @@ def test_ciphers(files, monkeypatch, has_setting):
             ssl.SSLContext, "set_ciphersuites", lambda _, names: calls.append(names), raising=False
         )
     else:
-        monkeypatch.delattr(ssl.SSLContext, "set_ciphersuites", raising=False)
+        monkeypatch.setattr(ssl.SSLContext, "set_ciphersuites", None, raising=False)
     context = create_ssl_context(*files)
     names = {c["name"] for c in context.get_ciphers() if c["protocol"] == "TLSv1.2"}
     assert names == {
