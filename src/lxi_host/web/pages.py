@@ -39,6 +39,7 @@ def welcome_page(
     logo: str | None,
     is_indicating: bool | None,
     network_path: str | None,
+    is_unsecure: bool,
 ) -> str:
     """The page that shows what the device is and how to reach it.
 
@@ -59,6 +60,11 @@ def welcome_page(
             ("Firmware Revision", [device.firmware_revision]),
         ]
     )
+    if is_unsecure:
+        content += (
+            '<p role="alert">Unsecure mode: the device can be controlled or configured without '
+            "encryption.</p>\n"
+        )
     for interface in device.interfaces:
         name = f" {interface.name}" if interface.name else ""
         content += f"<h2>Network{escape(name)}</h2>\n{_interface(interface)}"

@@ -56,6 +56,7 @@ COMPLETE = CommonConfiguration(
             telnet=(Telnet(tls_required=True),),
             scpi_tls=(SCPITLS(5027),),
             hislip=HiSLIP(
+                must_start_encrypted=True,
                 encryption_mandatory=True,
                 mechanisms=HiSLIPMechanisms(anonymous=OFF, plain=ON, scram=ON, mtls=OFF),
             ),
@@ -198,6 +199,7 @@ def test_not_valid(xml, message):
         (common("<Interface/><Interface/>"), "the same name"),
         (interface("<HTTP/><HTTP/>"), "the same port"),
         (interface('<SCPIRaw/><SCPIRaw port="5025"/>'), "the same port"),
+        (interface('<HiSLIP encryptionMandatory="1"/>'), "needs mustStartEncrypted"),
         (interface('<HTTPS port="0"/>'), "a port from 1 to 65535"),
         (interface('<HTTPS port="65536"/>'), "a port from 1 to 65535"),
         ('<!DOCTYPE a [<!ENTITY b "c">]>' + common(), "a document type is not allowed"),
@@ -207,3 +209,28 @@ def test_refused(xml, message):
     """The schema can't express these rules."""
     with pytest.raises(DocumentError, match=message):
         CommonConfiguration.from_xml(xml.encode())
+
+
+@pytest.mark.parametrize(
+    ("settings", "is_unsecure"),
+    [
+        ({}, False),
+        ({"other_unsecure_protocols_enabled": True}, True),
+        ({"other_unsecure_protocols_enabled": True, "enabled": False}, False),
+        ({"scpi_raw": (SCPIRaw(False), SCPIRaw(port=5026))}, True),
+        ({"scpi_raw": (SCPIRaw(False),), "scpi_tls": (SCPITLS(5026),)}, False),
+        ({"telnet": (Telnet(),)}, True),
+        ({"telnet": (Telnet(tls_required=True), Telnet(False, 5026))}, False),
+        ({"hislip": HiSLIP(must_start_encrypted=True)}, True),
+        ({"hislip": HiSLIP(must_start_encrypted=True, encryption_mandatory=True)}, False),
+        ({"hislip": HiSLIP(False), "vxi11": VXI11(False)}, False),
+        ({"vxi11": VXI11()}, True),
+        ({"http": (HTTP(services=(Service("Human-Interface", True),)),)}, False),
+        ({"http": (HTTP(services=(Service("API-Device", True),)),)}, True),
+        ({"http": (HTTP(services=(Service("API-Device", False),)),)}, False),
+        ({"http": (HTTP("redirectAll", services=(Service("API-Device", True),)),)}, False),
+    ],
+)
+def test_unsecure_settings(settings, is_unsecure):
+    interface = Interface(**{"other_unsecure_protocols_enabled": False, **settings})
+    assert interface.has_unsecure_settings() is is_unsecure
