@@ -141,6 +141,7 @@ Python 3.12 or newer on Linux or Windows.
     python -m pip install --no-deps --no-build-isolation -e .
     ruff check
     ruff format --check
+    mypy
     pytest
 
 `requirements-dev.txt` pins every library, with hashes, for development and CI. A program that uses

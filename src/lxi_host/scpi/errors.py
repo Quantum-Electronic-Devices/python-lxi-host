@@ -2,6 +2,7 @@
 
 from collections import deque
 from collections.abc import Callable
+from typing import override
 
 NO_ERROR = '0,"No error"'
 
@@ -76,6 +77,7 @@ class ScpiError(Exception):
         """True if the message could not be understood, as opposed to not be carried out."""
         return -199 <= self.number <= -100
 
+    @override
     def __str__(self) -> str:
         # The text can hold parts of what the client sent, so make it safe to send back.
         text = "".join(char if " " <= char <= "~" else "?" for char in self.text)

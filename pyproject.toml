@@ -29,7 +29,7 @@ Repository = "https://github.com/Quantum-Electronic-Devices/python-lxi-host"
 [dependency-groups]
 # After a change here or in dependencies, update requirements-dev.txt (see README.md)
 build = ["build~=1.3", "setuptools>=77", "twine~=7.0"]
-lint = ["ruff~=0.14"]
+lint = ["mypy~=2.4", "ruff~=0.14"]
 test = ["h2~=4.3", "pytest~=9.0", "trustme~=1.2", "xmlschema~=4.0"]
 
 [tool.setuptools.package-data]
@@ -37,6 +37,13 @@ lxi_host = ["py.typed", "schemas/*/*.xsd"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+
+[tool.mypy]
+files = ["src"]
+python_version = "3.12"
+strict = true
+# Methods that replace one of a base class need @override, so that a renamed one is noticed
+enable_error_code = ["explicit-override"]
 
 [tool.ruff]
 line-length = 100
