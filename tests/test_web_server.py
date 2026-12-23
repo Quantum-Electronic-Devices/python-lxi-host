@@ -4,6 +4,8 @@ import signal
 import socket
 import ssl
 
+import h2.connection
+import h2.events
 import pytest
 import trustme
 
@@ -199,5 +201,51 @@ def test_https_does_not_start_without_the_redirect(files):
         await server.start()
         assert server.redirect_port is None
         await server.close()
+
+    asyncio.run(main())
+
+
+async def get_with_http2(port, path, context):
+    """Send a request with a client that is independent of the server. Return status and body."""
+    context.set_alpn_protocols(["h2"])
+    reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=context)
+    assert writer.get_extra_info("ssl_object").selected_alpn_protocol() == "h2"
+    connection = h2.connection.H2Connection()
+    connection.initiate_connection()
+    headers = {":method": "GET", ":path": path, ":scheme": "https", ":authority": "127.0.0.1"}
+    connection.send_headers(1, list(headers.items()), end_stream=True)
+    status, body, is_complete = None, b"", False
+    while not is_complete:
+        writer.write(connection.data_to_send())
+        for event in connection.receive_data(await reader.read(65536)):
+            if isinstance(event, h2.events.ResponseReceived):
+                status = int(dict(event.headers)[b":status"])
+            elif isinstance(event, h2.events.DataReceived):
+                body += event.data
+            elif isinstance(event, h2.events.StreamEnded):
+                is_complete = True
+    writer.close()
+    return status, body
+
+
+def test_http2(files, client_context):
+    async def main():
+        server = WebServer(WebApp(identify), *files, "127.0.0.1", 0, redirect_port=None, http2=True)
+        await server.start()
+        try:
+            async with asyncio.timeout(10):
+                # HTTP/1.1 still works
+                status, version, _, _ = await get(server.port, "/lxi", client_context)
+                assert (status, version) == (200, 11)
+                status, body = await get_with_http2(server.port, "/lxi", client_context)
+                assert status == 200
+                assert b"Model 1" in body
+                status, body = await get_with_http2(
+                    server.port, "/lxi/identification", client_context
+                )
+                assert status == 200
+                assert b"https://127.0.0.1/lxi/schemas/" in body
+        finally:
+            await server.close()
 
     asyncio.run(main())
