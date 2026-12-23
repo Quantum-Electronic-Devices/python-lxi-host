@@ -50,9 +50,9 @@ await server.start()
 await server.close()
 ```
 
-After the files have changed, `server.reload_certificate()` uses the new ones without a restart.
-
 Clients that use HTTP on port 80 are sent to HTTPS. `redirect_port=None` turns this off.
+
+After the files have changed, `server.reload_certificate()` uses the new ones without a restart.
 
 HTTP/2 is available with `http2=True` and the extra `http2`. It is off by default.
 
