@@ -20,7 +20,7 @@ class Session:
     def __init__(self, instrument: Instrument, user: str | None = None) -> None:
         self.instrument = instrument
         self.user = user
-        self.status = Status()
+        self.status = Status(instrument.operation, instrument.questionable)
         self._clears = 0
 
     @property

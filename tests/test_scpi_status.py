@@ -2,7 +2,15 @@ import asyncio
 
 import pytest
 
-from lxi_host.scpi import Identity, Instrument, Number, ScpiError, Session
+from lxi_host.scpi import (
+    Identity,
+    Instrument,
+    Number,
+    Operation,
+    Questionable,
+    ScpiError,
+    Session,
+)
 
 
 @pytest.fixture
@@ -106,3 +114,64 @@ def test_operation_complete(ask):
     assert ask("*OPC?") == "1"
     assert ask("*ESR?") == "0"
     assert ask("*WAI;*OPC;*ESR?") == "1"
+
+
+@pytest.mark.parametrize(
+    ("name", "summary", "bit"),
+    [("OPER", 128, Operation.MEASURING), ("QUES", 8, Questionable.TEMPERATURE)],
+)
+def test_condition_and_its_event(instrument, ask, name, summary, bit):
+    conditions = instrument.operation if name == "OPER" else instrument.questionable
+    assert ask(f"STAT:{name}:COND?;EVEN?;ENAB?;PTR?;NTR?") == "0;0;0;32767;0"
+    ask(f"STAT:{name}:ENAB 16")
+    conditions.set(bit)
+    assert ask(f"*STB?;:STAT:{name}:COND?") == f"{summary};16"
+    conditions.set(bit, False)
+    # The event stays until the client reads it
+    assert ask(f"*STB?;:STAT:{name}:COND?") == f"{summary};0"
+    assert ask(f"STAT:{name}?;:STAT:{name}?;*STB?") == "16;0;0"
+
+
+def test_transition_filters(instrument, ask):
+    ask("STAT:OPER:PTR 1;NTR 2")
+    instrument.operation.value = 0b111
+    assert ask("STAT:OPER?") == "1"
+    instrument.operation.value = 0b111
+    assert ask("STAT:OPER?") == "0"
+    instrument.operation.value = 0
+    assert ask("STAT:OPER?") == "2"
+
+
+def test_preset_keeps_events_and_clear_keeps_masks(instrument, ask):
+    ask("STAT:QUES:ENAB 1;PTR 3;NTR 1")
+    instrument.questionable.set(Questionable.CURRENT)
+    ask("STAT:PRES")
+    assert ask("STAT:QUES:ENAB?;PTR?;NTR?;EVEN?") == "0;32767;0;2"
+    ask("STAT:QUES:ENAB 1")
+    instrument.questionable.set(Questionable.VOLTAGE)
+    ask("*CLS")
+    assert ask("STAT:QUES:EVEN?;ENAB?;COND?") == "0;1;3"
+
+
+def test_each_client_has_its_own_events(instrument):
+    first, second = Session(instrument), Session(instrument)
+    instrument.operation.set(Operation.SETTLING)
+    late = Session(instrument)
+    for session, answer in (first, "2;2"), (second, "2;2"), (late, "0;2"):
+        assert asyncio.run(session.execute("STAT:OPER:EVEN?;COND?")) == answer
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("65535", 32767), ("#HfF", 255), ("#q17", 15), ("#B101", 5), ("65536", 1), ("#B2", 1)],
+)
+def test_masks_have_15_bits(ask, text, value):
+    ask("STAT:OPER:ENAB 1")
+    ask(f"STAT:OPER:ENAB {text}")
+    assert ask("STAT:OPER:ENAB?") == str(value)
+
+
+def test_conditions_have_15_bits(instrument):
+    for value in -1, 32768:
+        with pytest.raises(ValueError):
+            instrument.operation.value = value
