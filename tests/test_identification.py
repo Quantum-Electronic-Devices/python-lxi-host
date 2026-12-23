@@ -16,7 +16,7 @@ SCHEMA = xmlschema.XMLSchema(read_schema().decode())
 XSI = "{http://www.w3.org/2001/XMLSchema-instance}"
 INTERFACE = NetworkInterface(
     address_strings=["TCPIP::192.168.1.2::hislip0::INSTR", "TCPIP::192.168.1.2::5025::SOCKET"],
-    hostname="laser.local",
+    hostname="device.local",
     ip_addresses=["192.168.1.2"],
     subnet_mask="255.255.255.0",
     mac_address="00-11-22-33-44-55",
@@ -45,7 +45,7 @@ def find(root, path):
 
 
 def test_smallest_document():
-    root, children = read(Identification("Maker", "Laser", "42", "1.0", [NetworkInterface()]))
+    root, children = read(Identification("Maker", "Model 1", "42", "1.0", [NetworkInterface()]))
     assert root.tag == f"{{{NAMESPACE}}}LXIDevice"
     assert root.get(f"{XSI}schemaLocation") == (
         f"{NAMESPACE} http://192.168.1.2/lxi/schemas/InstrumentIdentification/2.0"
@@ -66,11 +66,11 @@ def test_smallest_document():
 def test_elements_are_in_the_order_of_the_specification():
     document = Identification(
         "Maker",
-        "Laser",
+        "Model 1",
         "42",
         "1.0",
         [INTERFACE],
-        manufacturer_description="A laser",
+        manufacturer_description="A test device",
         homepage_url="http://example.com",
         driver_urls=["http://example.com/driver"],
         connected_devices=["http://192.168.1.2/devices/1"],
@@ -104,7 +104,7 @@ def test_elements_are_in_the_order_of_the_specification():
 
 
 def test_network_interface():
-    root, _ = read(Identification("Maker", "Laser", "42", "1.0", [INTERFACE]))
+    root, _ = read(Identification("Maker", "Model 1", "42", "1.0", [INTERFACE]))
     interface = find(root, "Interface")
     assert interface.attrib == {
         "InterfaceType": "LXI",
@@ -114,7 +114,7 @@ def test_network_interface():
     assert [(child.tag.split("}")[1], child.text) for child in interface] == [
         ("InstrumentAddressString", "TCPIP::192.168.1.2::hislip0::INSTR"),
         ("InstrumentAddressString", "TCPIP::192.168.1.2::5025::SOCKET"),
-        ("Hostname", "laser.local"),
+        ("Hostname", "device.local"),
         ("IPAddress", "192.168.1.2"),
         ("SubnetMask", "255.255.255.0"),
         ("MACAddress", "00-11-22-33-44-55"),
@@ -127,10 +127,10 @@ def test_network_interface():
 def test_subinstruments():
     subinstruments = [
         Subinstrument(name="Main", hislip_subaddresses=["hislip0"]),
-        Subinstrument("Second", "Maker", "Laser", "43", "1.0", ["hislip1"], 4881, [5026]),
+        Subinstrument("Second", "Maker", "Model 1", "43", "1.0", ["hislip1"], 4881, [5026]),
     ]
     root, _ = read(
-        Identification("Maker", "Laser", "42", "1.0", [INTERFACE], subinstruments=subinstruments)
+        Identification("Maker", "Model 1", "42", "1.0", [INTERFACE], subinstruments=subinstruments)
     )
     main, second = find(root, "Subinstruments")
     assert names(main) == ["HiSLIP"]
@@ -148,8 +148,8 @@ def test_subinstruments():
 
 def test_missing_information():
     with pytest.raises(ValueError, match="network interface"):
-        Identification("Maker", "Laser", "42", "1.0", [])
+        Identification("Maker", "Model 1", "42", "1.0", [])
     with pytest.raises(ValueError, match="identity"):
-        Subinstrument(manufacturer="Maker", model="Laser")
+        Subinstrument(manufacturer="Maker", model="Model 1")
     with pytest.raises(ValueError, match="identity"):
         Subinstrument(serial_number="42")
