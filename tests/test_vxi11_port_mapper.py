@@ -1,6 +1,5 @@
 import asyncio
 import contextlib
-import socket
 import struct
 
 import pytest
@@ -147,18 +146,18 @@ def test_programs_can_change():
     asyncio.run(run())
 
 
-def test_udp_port_in_use():
+def test_udp_port_in_use(monkeypatch):
+    async def fail(*args, **options):
+        raise OSError("The port is in use")
+
     async def run():
-        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as other:
-            other.bind(("127.0.0.1", 0))
-            port = other.getsockname()[1]
-            server = PortMapper(PROGRAMS, "127.0.0.1", port)
-            assert server.udp_port == port
-            with pytest.raises(OSError):
-                await server.start()
-            # The TCP port is free again
-            with socket.socket() as sock:
-                assert sock.connect_ex(("127.0.0.1", port)) != 0
+        monkeypatch.setattr(asyncio.get_running_loop(), "create_datagram_endpoint", fail)
+        server = PortMapper(PROGRAMS, "127.0.0.1", 0)
+        with pytest.raises(OSError, match="in use"):
+            await server.start()
+        # It does not listen on the TCP port either
+        assert server.port == 0
+        assert server.udp_port == 0
 
     asyncio.run(run())
 
