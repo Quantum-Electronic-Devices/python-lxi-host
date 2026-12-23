@@ -1,6 +1,13 @@
-"""The status registers of a client, and their commands (IEEE 488.2-1992, chapters 10 and 11)."""
+"""The status registers and their commands.
+
+See chapters 10 and 11 of IEEE 488.2-1992, and in SCPI-99 chapter 9 of the first and chapter 20 of
+the second volume.
+"""
 
 import math
+import re
+import weakref
+from collections.abc import Callable
 from enum import IntFlag
 from typing import TYPE_CHECKING
 
@@ -24,13 +31,46 @@ class Event(IntFlag):
     POWER_ON = 128
 
 
+class Operation(IntFlag):
+    """The bits of the operation status. 8 to 12 are free for the instrument."""
+
+    CALIBRATING = 1 << 0
+    SETTLING = 1 << 1
+    RANGING = 1 << 2
+    SWEEPING = 1 << 3
+    MEASURING = 1 << 4
+    WAITING_FOR_TRIGGER = 1 << 5
+    WAITING_FOR_ARM = 1 << 6
+    CORRECTING = 1 << 7
+    INSTRUMENT_SUMMARY = 1 << 13
+    PROGRAM_RUNNING = 1 << 14
+
+
+class Questionable(IntFlag):
+    """The bits of the questionable status. 9 to 12 are free for the instrument."""
+
+    VOLTAGE = 1 << 0
+    CURRENT = 1 << 1
+    TIME = 1 << 2
+    POWER = 1 << 3
+    TEMPERATURE = 1 << 4
+    FREQUENCY = 1 << 5
+    PHASE = 1 << 6
+    MODULATION = 1 << 7
+    CALIBRATION = 1 << 8
+    INSTRUMENT_SUMMARY = 1 << 13
+    COMMAND_WARNING = 1 << 14
+
+
 class StatusBit(IntFlag):
     """The bits of the status byte."""
 
     ERRORS = 4
+    QUESTIONABLE = 8
     MESSAGE_AVAILABLE = 16
     EVENTS = 32
     MASTER_SUMMARY = 64
+    OPERATION = 128
 
 
 # SCPI-99, chapter 21.8: each hundred of the negative error numbers belongs to one event
@@ -46,10 +86,72 @@ _EVENT_OF_HUNDRED = {
 }
 
 
+# Bit 15 is always 0
+_ALL_CONDITIONS = 0x7FFF
+_NON_DECIMAL = re.compile("#([HQB])([0-9A-F]+)", re.IGNORECASE)
+_BASES = {"H": 16, "Q": 8, "B": 2}
+
+
+class Conditions:
+    """What is the case in an instrument right now, one bit for each condition.
+
+    The program sets it, and all clients see it. Use it only in the event loop of the server.
+    """
+
+    def __init__(self) -> None:
+        self._value = 0
+        self._registers: weakref.WeakSet[ConditionEvents] = weakref.WeakSet()
+
+    @property
+    def value(self) -> int:
+        return self._value
+
+    @value.setter
+    def value(self, value: int) -> None:
+        if not 0 <= value <= _ALL_CONDITIONS:
+            raise ValueError(f"{value} does not fit into 15 bits")
+        previous, self._value = self._value, int(value)
+        for register in self._registers:
+            register.note_change(previous, self._value)
+
+    def set(self, bits: int, active: bool = True) -> None:
+        """Set or clear some bits, and leave the others as they are."""
+        self.value = self._value | bits if active else self._value & ~int(bits)
+
+    def add_register(self, register: "ConditionEvents") -> None:
+        self._registers.add(register)
+
+
+class ConditionEvents:
+    """The conditions that have changed since a client last asked."""
+
+    def __init__(self, conditions: Conditions) -> None:
+        self.conditions = conditions
+        self.events = 0
+        self.preset()
+        conditions.add_register(self)
+
+    def preset(self) -> None:
+        self.enable = 0
+        self.positive_transition = _ALL_CONDITIONS
+        self.negative_transition = 0
+
+    def note_change(self, previous: int, value: int) -> None:
+        self.events |= value & ~previous & self.positive_transition
+        self.events |= previous & ~value & self.negative_transition
+
+    def read_events(self) -> int:
+        """Return the events and clear them."""
+        events, self.events = self.events, 0
+        return events
+
+
 class Status:
     """The errors and events that a client has not read yet, and which of them it wants to see."""
 
-    def __init__(self) -> None:
+    def __init__(self, operation: Conditions, questionable: Conditions) -> None:
+        self.operation = ConditionEvents(operation)
+        self.questionable = ConditionEvents(questionable)
         self.errors = ErrorQueue(on_error=self._note_error)
         # A new client has not seen yet that the instrument was switched on
         self.events = Event.POWER_ON
@@ -76,6 +178,10 @@ class Status:
             byte |= StatusBit.MESSAGE_AVAILABLE
         if self.events & self.event_enable:
             byte |= StatusBit.EVENTS
+        if self.questionable.events & self.questionable.enable:
+            byte |= StatusBit.QUESTIONABLE
+        if self.operation.events & self.operation.enable:
+            byte |= StatusBit.OPERATION
         if byte & self.service_request_enable:
             byte |= StatusBit.MASTER_SUMMARY
         return int(byte)
@@ -88,28 +194,74 @@ class Status:
     def clear(self) -> None:
         self.errors.clear()
         self.events = Event(0)
+        self.operation.events = 0
+        self.questionable.events = 0
 
 
 class _RegisterValue:
-    """A number that is rounded to an integer from 0 to 255."""
+    """A number that is rounded to an integer, or one like #H7F, #Q177 or #B1111111."""
 
     optional = False
 
+    def __init__(self, maximum: int) -> None:
+        self._maximum = maximum
+
     def parse(self, text: str) -> int:
-        value = math.floor(Number().parse(text) + 0.5)
-        if not 0 <= value <= 255:
+        if match := _NON_DECIMAL.fullmatch(text):
+            try:
+                value = int(match[2], _BASES[match[1].upper()])
+            except ValueError:
+                raise ScpiError(-120, text) from None
+        else:
+            value = math.floor(Number().parse(text) + 0.5)
+        if not 0 <= value <= self._maximum:
             raise ScpiError(-222, text)
         return value
 
 
+def _add_condition_commands(
+    instrument: "Instrument", name: str, get: Callable[["Context"], ConditionEvents]
+) -> None:
+    """Add the commands of the operation or of the questionable status."""
+
+    @instrument.command(f"STATus:{name}[:EVENt]?")
+    async def events(context: "Context") -> int:
+        return get(context).read_events()
+
+    @instrument.command(f"STATus:{name}:CONDition?")
+    async def condition(context: "Context") -> int:
+        return get(context).conditions.value
+
+    def add_mask(mnemonic: str, attribute: str) -> None:
+        @instrument.command(f"STATus:{name}:{mnemonic}", _RegisterValue(0xFFFF))
+        async def set_mask(context: "Context", value: int) -> None:
+            setattr(get(context), attribute, value & _ALL_CONDITIONS)
+
+        @instrument.command(f"STATus:{name}:{mnemonic}?")
+        async def mask(context: "Context") -> int:
+            return getattr(get(context), attribute)
+
+    add_mask("ENABle", "enable")
+    add_mask("PTRansition", "positive_transition")
+    add_mask("NTRansition", "negative_transition")
+
+
 def add_status_commands(instrument: "Instrument") -> None:
-    """Add the common commands that every instrument needs and that are the same for all."""
+    """Add the status commands that every instrument needs and that are the same for all."""
+
+    _add_condition_commands(instrument, "OPERation", lambda context: context.status.operation)
+    _add_condition_commands(instrument, "QUEStionable", lambda context: context.status.questionable)
+
+    @instrument.command("STATus:PRESet")
+    async def preset(context: "Context") -> None:
+        context.status.operation.preset()
+        context.status.questionable.preset()
 
     @instrument.command("*CLS")
     async def clear(context: "Context") -> None:
         context.status.clear()
 
-    @instrument.command("*ESE", _RegisterValue())
+    @instrument.command("*ESE", _RegisterValue(0xFF))
     async def set_event_enable(context: "Context", value: int) -> None:
         context.status.event_enable = value
 
@@ -121,7 +273,7 @@ def add_status_commands(instrument: "Instrument") -> None:
     async def events(context: "Context") -> int:
         return context.status.read_events()
 
-    @instrument.command("*SRE", _RegisterValue())
+    @instrument.command("*SRE", _RegisterValue(0xFF))
     async def set_service_request_enable(context: "Context", value: int) -> None:
         # The bit of the master summary itself can't be enabled
         context.status.service_request_enable = value & 0b1011_1111
