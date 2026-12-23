@@ -54,6 +54,12 @@ Clients that use HTTP on port 80 are sent to HTTPS. `redirect_port=None` turns t
 
 After the files have changed, `server.reload_certificate()` uses the new ones without a restart.
 
+> [!NOTE]
+> As far as Python allows it, the servers follow the recommendations of the German BSI for TLS,
+> [TR-02102-2](https://www.bsi.bund.de/SharedDocs/Downloads/EN/BSI/Publications/TechGuidelines/TG02102/BSI-TR-02102-2.pdf?__blob=publicationFile).
+> It no longer recommends certificates that are signed with RSA and PKCS #1 v1.5. They still work, but
+> the servers log a warning. Better use a certificate that is signed with ECDSA or RSA-PSS.
+
 HTTP/2 is available with `http2=True` and the extra `http2`. It is off by default.
 
 > [!NOTE]

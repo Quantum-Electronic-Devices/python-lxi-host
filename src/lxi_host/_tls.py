@@ -1,5 +1,7 @@
 """TLS settings that all servers of this library share."""
 
+import logging
+import re
 import ssl
 from pathlib import Path
 
@@ -10,6 +12,14 @@ _TLS13_CIPHERS = "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"
 # The key exchange. BSI TR-02102-2 doesn't list X25519, which is the default. Every client with
 # TLS 1.3 has to support this curve, and Python before 3.15 can only set a single one.
 _CURVE = "prime256v1"
+
+_CERTIFICATE = re.compile(f"{ssl.PEM_HEADER}.*?{ssl.PEM_FOOTER}", re.DOTALL)
+# The object identifiers of all RSA signatures start with 1.2.840.113549.1.1. Only number 10 uses
+# the padding PSS, all others use PKCS #1 v1.5.
+_RSA = bytes.fromhex("2a864886f70d0101")
+_RSA_PSS = _RSA + b"\x0a"
+
+_logger = logging.getLogger(__name__)
 
 
 def create_ssl_context(certificate: Path, key: Path) -> ssl.SSLContext:
@@ -27,6 +37,7 @@ def create_ssl_context(certificate: Path, key: Path) -> ssl.SSLContext:
     if set_tls13_ciphers is not None:
         set_tls13_ciphers(_TLS13_CIPHERS)
     context.load_cert_chain(certificate, key)
+    _check_signatures(certificate)
     return context
 
 
@@ -48,3 +59,40 @@ class ReplaceableContext:
         self, connection: ssl.SSLObject | ssl.SSLSocket, name: str | None, context: ssl.SSLContext
     ) -> None:
         connection.context = self._newest
+
+
+def _check_signatures(path: Path) -> None:
+    """Warn about certificates that the BSI doesn't recommend any more.
+
+    They still work, because many certificate authorities sign this way.
+    """
+    for pem in _CERTIFICATE.findall(path.read_text(encoding="ascii", errors="replace")):
+        algorithm = _find_signature_algorithm(ssl.PEM_cert_to_DER_cert(pem))
+        if algorithm.startswith(_RSA) and algorithm != _RSA_PSS:
+            _logger.warning(
+                "%s has a certificate that is signed with RSA and PKCS #1 v1.5. BSI TR-02102-2 "
+                "recommends this only until 2025. Use a certificate signed with ECDSA or RSA-PSS.",
+                path,
+            )
+            return
+
+
+def _find_signature_algorithm(der: bytes) -> bytes:
+    """Return the object identifier of the algorithm that has signed the certificate."""
+    # A certificate consists of its content, the signature algorithm and the signature
+    content, _ = _find_value(der, 0)
+    _, end_of_content = _find_value(der, content)
+    algorithm, _ = _find_value(der, end_of_content)
+    start, end = _find_value(der, algorithm)
+    return der[start:end]
+
+
+def _find_value(der: bytes, position: int) -> tuple[int, int]:
+    """Return where the value of an ASN.1 element starts and ends."""
+    length = der[position + 1]
+    start = position + 2
+    if length >= 0x80:
+        size = length - 0x80
+        length = int.from_bytes(der[start : start + size], "big")
+        start += size
+    return start, start + length

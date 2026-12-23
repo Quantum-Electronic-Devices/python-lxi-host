@@ -1,7 +1,13 @@
 import asyncio
 import ssl
+from datetime import UTC, datetime, timedelta
 
 import pytest
+import trustme
+from cryptography import x509
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import padding, rsa
+from cryptography.x509.oid import NameOID
 
 from lxi_host._tls import create_ssl_context
 
@@ -57,6 +63,49 @@ def test_key_exchange(authority, files, version, curve, is_accepted):
 
 def test_renegotiation(files):
     assert create_ssl_context(*files).options & ssl.OP_NO_RENEGOTIATION
+
+
+@pytest.fixture(scope="module")
+def rsa_authority():
+    return trustme.CA(key_type=trustme.KeyType.RSA)
+
+
+def sign_with_pss():
+    """trustme can't make such a certificate."""
+    key = rsa.generate_private_key(65537, 2048)
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "device")])
+    now = datetime.now(UTC)
+    certificate = (
+        x509.CertificateBuilder(name, name, key.public_key(), 1, now, now + timedelta(days=1))
+    ).sign(
+        key,
+        hashes.SHA256(),
+        rsa_padding=padding.PSS(padding.MGF1(hashes.SHA256()), padding.PSS.DIGEST_LENGTH),
+    )
+    private = key.private_bytes(
+        serialization.Encoding.PEM,
+        serialization.PrivateFormat.PKCS8,
+        serialization.NoEncryption(),
+    )
+    return private + certificate.public_bytes(serialization.Encoding.PEM)
+
+
+@pytest.mark.parametrize("kind", ["ECDSA", "RSA-PSS", "PKCS #1", "PKCS #1 in the chain"])
+def test_signature_of_the_certificate(authority, rsa_authority, tmp_path, caplog, kind):
+    """BSI TR-02102-2 recommends PKCS #1 v1.5 only until 2025."""
+    path = tmp_path / "device.pem"
+    if kind == "RSA-PSS":
+        path.write_bytes(sign_with_pss())
+    else:
+        issuer = rsa_authority if kind == "PKCS #1" else authority
+        content = issuer.issue_cert("127.0.0.1").private_key_and_cert_chain_pem.bytes()
+        if kind == "PKCS #1 in the chain":
+            content += rsa_authority.cert_pem.bytes()
+        path.write_bytes(content)
+    create_ssl_context(path, path)
+    warnings = [record.getMessage() for record in caplog.records]
+    assert len(warnings) == kind.startswith("PKCS #1")
+    assert all(str(path) in warning and "BSI TR-02102-2" in warning for warning in warnings)
 
 
 def check_connection(files, client, is_accepted):
