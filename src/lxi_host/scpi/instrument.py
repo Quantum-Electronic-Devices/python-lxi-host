@@ -9,7 +9,7 @@ from typing import Any
 
 from .errors import ErrorQueue, ScpiError
 from .parameters import ArbitraryText, Parameter, split_mnemonic
-from .status import Status, add_status_commands
+from .status import Conditions, Status, add_status_commands
 
 SCPI_VERSION = "1999.0"
 _MAX_IDENTITY_LENGTH = 72
@@ -113,6 +113,10 @@ class Instrument:
 
     def __init__(self, identity: Identity) -> None:
         self.identity = identity
+        self.operation = Conditions()
+        """What the instrument is doing, for STATus:OPERation. See the class Operation."""
+        self.questionable = Conditions()
+        """What can't be relied on, for STATus:QUEStionable. See the class Questionable."""
         self._commands: list[Command] = []
         self.command("*IDN?")(_identify)
         self.command("SYSTem:ERRor[:NEXT]?")(_next_error)
