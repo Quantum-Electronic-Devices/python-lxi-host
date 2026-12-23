@@ -1,0 +1,145 @@
+"""Announces the device on the network, so that clients find it without its address.
+
+This uses mDNS and DNS-SD (LXI Device Specification 1.6.2, chapter 10).
+"""
+
+import asyncio
+import ipaddress
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+from zeroconf import (
+    AddressResolverIPv4,
+    InterfaceChoice,
+    IPVersion,
+    NonUniqueNameException,
+    ServiceInfo,
+)
+from zeroconf.asyncio import AsyncZeroconf
+
+_MAX_LABEL_BYTES = 63
+_MAX_ENTRY_BYTES = 255
+_LOOKUP_TIMEOUT_MS = 750
+
+
+@dataclass(frozen=True)
+class Service:
+    """A service of the device, such as _lxi._tcp, and the entries of its TXT record."""
+
+    type: str
+    port: int
+    entries: Mapping[str, str] = field(default_factory=dict)
+
+    def __post_init__(self) -> None:
+        for key, value in self.entries.items():
+            if len(f"{key}={value}".encode()) > _MAX_ENTRY_BYTES:
+                raise ValueError(f"The entry {key} is longer than {_MAX_ENTRY_BYTES} bytes")
+
+
+def identity_entries(
+    manufacturer: str, model: str, serial_number: str, firmware: str
+) -> dict[str, str]:
+    """Return the entries that LXI wants for all services except _http._tcp.
+
+    The values are the four parts of the answer to *IDN?.
+    """
+    return {
+        "txtvers": "1",
+        "Manufacturer": manufacturer,
+        "Model": model,
+        "SerialNumber": serial_number,
+        "FirmwareVersion": firmware,
+    }
+
+
+class Announcement:
+    """Announces the services of one device under one service name and one hostname.
+
+    If another device already uses a name, a number is appended. The attributes service_name and
+    hostname hold the names in use after start(). LXI wants them to be stored and used again after
+    a restart, which is left to the caller. After the network cable was plugged in again, call
+    close() and then start(), because another device may have taken the names in the meantime.
+    """
+
+    def __init__(
+        self,
+        service_name: str,
+        hostname: str,
+        addresses: Sequence[str],
+        services: Sequence[Service],
+        interfaces: Sequence[str] | InterfaceChoice = InterfaceChoice.All,
+    ) -> None:
+        self.service_name = service_name
+        self.hostname = hostname
+        self._wanted_service_name = service_name
+        self._wanted_hostname = hostname
+        self._addresses = {ipaddress.IPv4Address(address) for address in addresses}
+        self._services = services
+        self._interfaces = interfaces
+        self._zeroconf: AsyncZeroconf | None = None
+
+    async def start(self) -> None:
+        """Find free names and announce the services."""
+        if self._zeroconf is not None:
+            raise RuntimeError("The services are already announced")
+        self._zeroconf = AsyncZeroconf(self._interfaces, ip_version=IPVersion.V4Only)
+        try:
+            await self._claim_hostname()
+            await self._claim_service_name()
+        except BaseException:
+            await self.close()
+            raise
+
+    async def close(self) -> None:
+        """Tell the network that the services are gone."""
+        zeroconf, self._zeroconf = self._zeroconf, None
+        if zeroconf is not None:
+            await zeroconf.async_unregister_all_services()
+            await zeroconf.async_close()
+
+    async def _claim_hostname(self) -> None:
+        number = 1
+        while True:
+            self.hostname = _numbered(self._wanted_hostname, number)
+            resolver = AddressResolverIPv4(f"{self.hostname}.local.")
+            await resolver.async_request(self._zeroconf.zeroconf, _LOOKUP_TIMEOUT_MS)
+            # The operating system may already announce the hostname of this computer
+            if self._addresses.issuperset(resolver.ip_addresses_by_version(IPVersion.V4Only)):
+                return
+            number += 1
+
+    async def _claim_service_name(self) -> None:
+        number = 1
+        while True:
+            self.service_name = _numbered(self._wanted_service_name, number)
+            # All services need the same name, so a conflict of one renames all of them
+            results = await asyncio.gather(
+                *(self._register(service) for service in self._services), return_exceptions=True
+            )
+            errors = [result for result in results if isinstance(result, BaseException)]
+            if not errors:
+                await asyncio.gather(*results)
+                return
+            for error in errors:
+                if not isinstance(error, NonUniqueNameException):
+                    raise error
+            await self._zeroconf.async_unregister_all_services()
+            number += 1
+
+    async def _register(self, service: Service) -> asyncio.Future:
+        info = ServiceInfo(
+            f"{service.type}.local.",
+            f"{self.service_name}.{service.type}.local.",
+            port=service.port,
+            properties=dict(service.entries),
+            server=f"{self.hostname}.local.",
+            addresses=[address.packed for address in self._addresses],
+        )
+        return await self._zeroconf.async_register_service(info)
+
+
+def _numbered(name: str, number: int) -> str:
+    """Append the number, except for the first try. Shorten the name to what DNS allows."""
+    suffix = f"-{number}" if number > 1 else ""
+    limit = _MAX_LABEL_BYTES - len(suffix)
+    return name.encode()[:limit].decode(errors="ignore") + suffix

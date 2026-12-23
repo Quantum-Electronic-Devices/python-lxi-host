@@ -1,0 +1,127 @@
+import asyncio
+
+import pytest
+from zeroconf import IPVersion
+from zeroconf.asyncio import AsyncServiceInfo, AsyncZeroconf
+
+from lxi_host.discovery import Announcement, Service, identity_entries
+
+# Everything stays inside this computer. Each device has its own loopback address, because answers
+# sent to a shared address reach only one of the devices.
+CLIENT = ["127.0.0.1"]
+ENTRIES = identity_entries("Maker", "Model 1.2", "42", "1.0")
+SERVICES = [Service("_lxi._tcp", 8080, ENTRIES), Service("_http._tcp", 8080)]
+
+
+def announcement(service_name, hostname, number=1, address=None, services=SERVICES):
+    address = address or f"192.0.2.{number}"
+    return Announcement(service_name, hostname, [address], services, [f"127.0.0.{number + 1}"])
+
+
+async def look_up(service_name, service_type):
+    """Ask for a service like a client does. Return None if there is no answer."""
+    client = AsyncZeroconf(CLIENT, ip_version=IPVersion.V4Only)
+    try:
+        info = AsyncServiceInfo(f"{service_type}.local.", f"{service_name}.{service_type}.local.")
+        return info if await info.async_request(client.zeroconf, 1500) else None
+    finally:
+        await client.async_close()
+
+
+def run(scenario):
+    asyncio.run(asyncio.wait_for(scenario, 30))
+
+
+def test_client_finds_the_services():
+    async def scenario():
+        device = announcement("Maker Model 1.2 – 42", "lxi-test-a")
+        await device.start()
+        try:
+            lxi, http = await asyncio.gather(
+                look_up("Maker Model 1.2 – 42", "_lxi._tcp"),
+                look_up("Maker Model 1.2 – 42", "_http._tcp"),
+            )
+        finally:
+            await device.close()
+        assert lxi.port == http.port == 8080
+        assert lxi.server == "lxi-test-a.local."
+        assert lxi.parsed_addresses() == ["192.0.2.1"]
+        assert lxi.decoded_properties == ENTRIES
+        assert list(lxi.properties)[0] == b"txtvers"
+        assert not http.decoded_properties
+        assert await look_up("Maker Model 1.2 – 42", "_lxi._tcp") is None
+
+    run(scenario())
+
+
+def test_names_in_use_get_a_number():
+    async def scenario():
+        # The first device uses the name for only one of the services
+        first = announcement("LXI test B", "lxi-test-b", services=SERVICES[1:])
+        second = announcement("LXI test B", "lxi-test-b", 2)
+        third = announcement("LXI test B", "lxi-test-b", 3)
+        try:
+            for device in (first, second, third):
+                await device.start()
+            assert (first.service_name, first.hostname) == ("LXI test B", "lxi-test-b")
+            assert (second.service_name, second.hostname) == ("LXI test B-2", "lxi-test-b-2")
+            assert (third.service_name, third.hostname) == ("LXI test B-3", "lxi-test-b-3")
+            for service_type in ("_lxi._tcp", "_http._tcp"):
+                info = await look_up("LXI test B-2", service_type)
+                assert info.parsed_addresses() == ["192.0.2.2"]
+            # The failed try with the first name leaves nothing behind
+            assert await look_up("LXI test B", "_lxi._tcp") is None
+
+            await first.close()
+            await second.close()
+            await second.start()
+            assert (second.service_name, second.hostname) == ("LXI test B", "lxi-test-b")
+        finally:
+            for device in (first, second, third):
+                await device.close()
+
+    run(scenario())
+
+
+def test_hostname_of_the_same_computer_is_no_conflict():
+    async def scenario():
+        first = announcement("LXI test C", "lxi-test-c")
+        second = announcement("LXI test D", "lxi-test-c", 2, address="192.0.2.1")
+        try:
+            await first.start()
+            await second.start()
+            assert second.hostname == "lxi-test-c"
+        finally:
+            await first.close()
+            await second.close()
+
+    run(scenario())
+
+
+def test_long_names_are_shortened():
+    async def scenario():
+        device = announcement("ä" * 40, "lxi-test-e")
+        await device.start()
+        await device.close()
+        assert device.service_name == "ä" * 31
+
+    run(scenario())
+
+
+def test_start_twice():
+    async def scenario():
+        device = announcement("LXI test F", "lxi-test-f")
+        await device.start()
+        try:
+            with pytest.raises(RuntimeError):
+                await device.start()
+        finally:
+            await device.close()
+        await device.close()
+
+    run(scenario())
+
+
+def test_long_entries_are_rejected():
+    with pytest.raises(ValueError, match="Model"):
+        Service("_lxi._tcp", 80, {"Model": "x" * 250})
