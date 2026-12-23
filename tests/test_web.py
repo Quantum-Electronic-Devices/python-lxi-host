@@ -27,7 +27,7 @@ def device(**options):
     return Identification("Maker", "Model 1", "42", "1.0", [interface], **options)
 
 
-def request(app, path, method="GET", host=b"192.168.1.2", scheme="https"):
+def request(app, path, method="GET", host=b"192.168.1.2", scheme="https", headers=(), messages=()):
     """Send a request to the application. Return the status, the headers and the body."""
     sent = []
 
@@ -39,9 +39,14 @@ def request(app, path, method="GET", host=b"192.168.1.2", scheme="https"):
         "method": method,
         "path": path,
         "scheme": scheme,
-        "headers": [] if host is None else [(b"host", host)],
+        "headers": [*headers, *([] if host is None else [(b"host", host)])],
     }
-    asyncio.run(app(scope, None, send))
+    messages = iter(messages)
+
+    async def receive():
+        return next(messages)
+
+    asyncio.run(app(scope, receive, send))
     start, body = sent
     headers = {name.decode(): value.decode() for name, value in start["headers"]}
     return start["status"], headers, body["body"]
@@ -173,3 +178,80 @@ def test_lifespan():
 def test_other_protocols_are_refused():
     with pytest.raises(ValueError, match="websocket"):
         asyncio.run(WebApp(device)({"type": "websocket"}, None, None))
+
+
+def send_form(app, *parts, path="/lxi", headers=()):
+    messages = [{"type": "http.request", "body": part, "more_body": True} for part in parts]
+    del messages[-1]["more_body"]
+    return request(app, path, "POST", headers=headers, messages=messages)
+
+
+@pytest.fixture
+def indicator():
+    """What the application has done with the indicator."""
+    states = []
+
+    async def set_indicator(is_on):
+        states.append(is_on)
+
+    return states, WebApp(device, set_indicator=set_indicator)
+
+
+def test_indicator(indicator):
+    states, app = indicator
+    for state, value in ("off", b"on"), ("on", b"off"), ("off", b"on"):
+        page = request(app, "/lxi")[2].decode()
+        assert f"The indicator on the device is {state}." in page
+        assert f'name="indicator" value="{value.decode()}"' in page
+        status, headers, _ = send_form(app, b"indicator=", value)
+        assert (status, headers["location"]) == (303, "/lxi")
+    assert states == [True, False, True]
+
+
+def test_no_indicator():
+    app = WebApp(device)
+    assert "indicator" not in request(app, "/lxi")[2].decode()
+    status, headers, _ = send_form(app, b"indicator=on")
+    assert (status, headers["allow"]) == (405, "GET, HEAD")
+
+
+@pytest.mark.parametrize(
+    "body", [b"", b"indicator=maybe", b"indicator=%ff", b"\xff", b"indicator=on&x=" + b"x" * 65536]
+)
+def test_wrong_forms(indicator, body):
+    states, app = indicator
+    assert send_form(app, body)[0] == 400
+    assert states == []
+
+
+def test_client_leaves_while_it_sends_a_form(indicator):
+    states, app = indicator
+    messages = [
+        {"type": "http.request", "body": b"indicator=on", "more_body": True},
+        {"type": "http.disconnect"},
+    ]
+    assert request(app, "/lxi", "POST", messages=messages)[0] == 400
+    assert states == []
+
+
+@pytest.mark.parametrize(
+    ("name", "value", "status"),
+    [
+        (b"sec-fetch-site", b"same-origin", 303),
+        (b"sec-fetch-site", b"none", 303),
+        (b"sec-fetch-site", b"cross-site", 403),
+        (b"sec-fetch-site", b"same-site", 403),
+        (b"origin", b"https://192.168.1.2", 303),
+        (b"origin", b"https://example.com", 403),
+        (b"origin", b"null", 403),
+    ],
+)
+def test_other_websites_can_not_send_forms(indicator, name, value, status):
+    states, app = indicator
+    assert send_form(app, b"indicator=on", headers=[(name, value)])[0] == status
+    assert len(states) == (status == 303)
+
+
+def test_allowed_methods(indicator):
+    status, headers, _ = request(indicator[1], "/lxi", "PUT")
+    assert (status, headers["allow"]) == (405, "GET, HEAD, POST")
