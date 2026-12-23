@@ -34,12 +34,12 @@ def run(scenario):
 
 def test_client_finds_the_services():
     async def scenario():
-        device = announcement("Maker Laser 1.2 – 42", "lxi-test-a")
+        device = announcement("Maker Model 1.2 – 42", "lxi-test-a")
         await device.start()
         try:
             lxi, http = await asyncio.gather(
-                look_up("Maker Laser 1.2 – 42", "_lxi._tcp"),
-                look_up("Maker Laser 1.2 – 42", "_http._tcp"),
+                look_up("Maker Model 1.2 – 42", "_lxi._tcp"),
+                look_up("Maker Model 1.2 – 42", "_http._tcp"),
             )
         finally:
             await device.close()
@@ -49,7 +49,7 @@ def test_client_finds_the_services():
         assert lxi.decoded_properties == ENTRIES
         assert list(lxi.properties)[0] == b"txtvers"
         assert not http.decoded_properties
-        assert await look_up("Maker Laser 1.2 – 42", "_lxi._tcp") is None
+        assert await look_up("Maker Model 1.2 – 42", "_lxi._tcp") is None
 
     run(scenario())
 
