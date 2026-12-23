@@ -53,7 +53,12 @@ _UNENCRYPTED = (
     MessageType.ASYNC_MAXIMUM_MESSAGE_SIZE,
     MessageType.ASYNC_START_TLS,
     MessageType.START_TLS,
+    MessageType.GET_DESCRIPTORS,
 )
+# The types of the descriptors
+_TLS_VERSIONS = 0
+_TLS_INFORMATION = 1
+_TLS_LAST_ERROR = 2
 # The control codes of AsyncLock
 _RELEASE = 0
 _REQUEST = 1
@@ -263,6 +268,7 @@ class _Client:
         self._security = security
         # The message that must come next on the synchronous channel to switch the encryption
         self._expected_switch: MessageType | None = None
+        self._last_tls_error = ""
         # The login that is not finished
         self._login: Mechanism | None = None
         self._is_logged_in = False
@@ -380,6 +386,9 @@ class _Client:
                 | MessageType.AUTHENTICATION_EXCHANGE
             ) if self._synchronous.is_encrypted:
                 await self._send(self._synchronous, await self._receive_login(message))
+                return
+            case MessageType.GET_DESCRIPTORS:
+                await self._send(self._synchronous, self._describe())
                 return
             case _:
                 _handle_other(message)
@@ -643,6 +652,8 @@ class _Client:
                         f"Unknown control code {message.control_code}",
                     )
                 return Message(MessageType.ASYNC_REMOTE_LOCAL_RESPONSE)
+            case MessageType.GET_DESCRIPTORS:
+                return self._describe()
             case _:
                 _handle_other(message)
                 return None
@@ -670,11 +681,14 @@ class _Client:
         if starts:
             response_type = MessageType.ASYNC_START_TLS_RESPONSE
             is_possible = self._security.ssl_context is not None and not channel.is_encrypted
+            reason = "encrypted already" if channel.is_encrypted else "not able to encrypt"
         else:
             response_type = MessageType.ASYNC_END_TLS_RESPONSE
             is_possible = channel.is_encrypted and not self._security.requires_encryption
+            reason = "encrypted by requirement" if channel.is_encrypted else "not encrypted"
         if not is_possible:
             result = _SWITCH_ERROR
+            self._last_tls_error = f"The connection is {reason}"
         elif not self._is_idle(message.parameter, int.from_bytes(message.payload, "big")):
             result = _SWITCH_BUSY
         else:
@@ -691,6 +705,23 @@ class _Client:
         else:
             self._expected_switch = MessageType.END_TLS
             await channel.end_tls()
+
+    def _describe(self) -> Message:
+        """Tell the client more about the encryption (IVI-6.1, chapter 5)."""
+        descriptors = {}
+        if self._security.ssl_context is not None:
+            versions = ssl.TLSVersion.TLSv1_2, ssl.TLSVersion.TLSv1_3
+            descriptors[_TLS_VERSIONS] = b"".join(
+                version.to_bytes(2, "big") for version in versions
+            )
+            descriptors[_TLS_INFORMATION] = ssl.OPENSSL_VERSION.encode("ascii")
+        if self._last_tls_error:
+            descriptors[_TLS_LAST_ERROR] = self._last_tls_error.encode("ascii")
+        payload = b"".join(
+            len(content).to_bytes(2, "big") + bytes([number]) + content
+            for number, content in descriptors.items()
+        )
+        return Message(MessageType.GET_DESCRIPTORS_RESPONSE, payload=payload)
 
     def _is_idle(self, sent_id: int, received_id: int) -> bool:
         """True if no message is on its way or waits for its turn on the synchronous channel.
