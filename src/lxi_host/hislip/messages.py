@@ -4,6 +4,7 @@ import asyncio
 import struct
 from dataclasses import dataclass
 from enum import IntEnum
+from typing import Protocol
 
 _PROLOGUE = b"HS"
 # Prologue, message type, control code, message parameter and payload length
@@ -113,7 +114,13 @@ class HislipError(Exception):
         return Message(message_type, self.code, payload=str(self).encode("ascii", "replace"))
 
 
-async def read_message(reader: asyncio.StreamReader, max_payload: int) -> Message | None:
+class Reader(Protocol):
+    """What read_message() needs, such as an asyncio.StreamReader."""
+
+    async def readexactly(self, n: int, /) -> bytes: ...
+
+
+async def read_message(reader: Reader, max_payload: int) -> Message | None:
     """Read the next message. Return None if the other side closed the connection before it.
 
     The payload is limited, because the length comes from the network and could fill the memory.
@@ -150,9 +157,6 @@ async def read_message(reader: asyncio.StreamReader, max_payload: int) -> Messag
     return Message(message_type, control_code, parameter, payload)
 
 
-async def _skip(reader: asyncio.StreamReader, length: int) -> None:
+async def _skip(reader: Reader, length: int) -> None:
     while length:
-        chunk = await reader.read(min(length, _CHUNK_SIZE))
-        if not chunk:
-            raise asyncio.IncompleteReadError(b"", length)
-        length -= len(chunk)
+        length -= len(await reader.readexactly(min(length, _CHUNK_SIZE)))

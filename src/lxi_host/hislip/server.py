@@ -1,14 +1,18 @@
-"""A HiSLIP server (IVI-6.1). So far without encryption and login."""
+"""A HiSLIP server (IVI-6.1). So far without login."""
 
 import asyncio
 import logging
 import secrets
+import ssl
 import weakref
 from collections.abc import Mapping
+from pathlib import Path
 from typing import NamedTuple, override
 
 from .._server import StreamServer
+from .._tls import create_ssl_context
 from ..scpi import Instrument, ScpiError, Session
+from .channel import Channel
 from .lock import InstrumentLock, LockResult, Signal
 from .messages import (
     ErrorCode,
@@ -21,15 +25,33 @@ from .messages import (
 
 DEFAULT_PORT = 4880
 # Major and minor version. Version 2.0 adds encryption and login.
-PROTOCOL_VERSION = 0x0101
+PROTOCOL_VERSION = 0x0200
+_FIRST_SECURE_VERSION = 0x0200
 
 _FIRST_ID = 0xFFFFFF00
+# Stands for the last message before the first one
+_BEFORE_FIRST_ID = _FIRST_ID - 2
 _HEADER_SIZE = 16
 _MAX_ASYNC_PAYLOAD = 1024
 _MAX_QUEUED_MESSAGES = 16
 _MAX_REMOTE_LOCAL_CODE = 6
-# The control code for the overlapped mode in the messages of a device clear
+# The control codes for the mode in the initialization and in the messages of a device clear
 _OVERLAPPED = 1
+_ENCRYPTION_IS_REQUIRED = 2
+# The control code of AsyncInitializeResponse
+_CAN_ENCRYPT = 1
+# The control codes of AsyncStartTLSResponse and AsyncEndTLSResponse
+_SWITCH_BUSY = 0
+_SWITCH_SUCCESS = 1
+_SWITCH_ERROR = 3
+# What a client may send before a required encryption, and at any time during a switch
+_ERRORS = (MessageType.ERROR, MessageType.FATAL_ERROR)
+_UNENCRYPTED = (
+    *_ERRORS,
+    MessageType.ASYNC_MAXIMUM_MESSAGE_SIZE,
+    MessageType.ASYNC_START_TLS,
+    MessageType.START_TLS,
+)
 # The control codes of AsyncLock
 _RELEASE = 0
 _REQUEST = 1
@@ -55,9 +77,24 @@ class HislipServer(StreamServer):
         *,
         max_message_length: int = 1 << 20,
         max_clients: int = 64,
+        certificate: Path | None = None,
+        key: Path | None = None,
+        require_encryption: bool = False,
     ) -> None:
-        """Without a host, the server listens on all interfaces. Port 0 picks a free port."""
+        """Without a host, the server listens on all interfaces. Port 0 picks a free port.
+
+        With a certificate and its private key, which are PEM files, clients can encrypt the
+        connection. If encryption is required, clients without it can't do anything.
+        """
         super().__init__(host, port)
+        if (certificate is None) != (key is None):
+            raise ValueError("The certificate and its key belong together")
+        if require_encryption and certificate is None:
+            raise ValueError("Encryption needs a certificate")
+        self._certificate = certificate
+        self._key = key
+        self._requires_encryption = require_encryption
+        self._ssl_context: ssl.SSLContext | None = None
         self._instruments = instruments
         self._max_message_length = max_message_length
         self._max_clients = max_clients
@@ -67,35 +104,43 @@ class HislipServer(StreamServer):
         )
 
     @override
+    async def start(self) -> None:
+        """Start to listen. Raises an OSError if the port is in use or a file can't be read."""
+        if self._certificate is not None and self._key is not None:
+            self._ssl_context = create_ssl_context(self._certificate, self._key)
+        await super().start()
+
+    @override
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        channel = Channel(reader, writer)
         # A client opens two connections: first the synchronous channel for the commands and
         # answers, then the asynchronous one for everything that must not wait for them.
         try:
             async with asyncio.timeout(_SETUP_TIMEOUT):
-                message = await read_message(reader, _MAX_ASYNC_PAYLOAD)
+                message = await read_message(channel, _MAX_ASYNC_PAYLOAD)
             if message is None:
                 return
             if message.type is MessageType.INITIALIZE:
-                await self._serve_synchronous(message, reader, writer)
+                await self._serve_synchronous(message, channel)
             elif message.type is MessageType.ASYNC_INITIALIZE:
                 client = self._clients.get(message.parameter)
                 if client is None or client.is_complete:
                     raise HislipError(
                         FatalErrorCode.INVALID_INITIALIZATION, "There is no such session"
                     )
-                await client.serve_asynchronous(reader, writer)
+                await client.serve_asynchronous(channel)
             else:
                 raise HislipError(
                     FatalErrorCode.INVALID_INITIALIZATION, "The first message must be Initialize"
                 )
         except HislipError as error:
-            writer.write(bytes(error.reply))
+            channel.write(bytes(error.reply))
         except (TimeoutError, asyncio.IncompleteReadError):
             _logger.info("A client did not complete its first message")
+        finally:
+            channel.close()
 
-    async def _serve_synchronous(
-        self, message: Message, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def _serve_synchronous(self, message: Message, channel: Channel) -> None:
         name = message.payload.decode("latin-1").lower()
         instrument = self._instruments.get(name or next(iter(self._instruments), ""))
         if instrument is None:
@@ -104,18 +149,31 @@ class HislipServer(StreamServer):
             )
         if len(self._clients) >= self._max_clients:
             raise HislipError(FatalErrorCode.TOO_MANY_CLIENTS, "Too many clients")
+        version = min(message.parameter >> 16, PROTOCOL_VERSION)
+        ssl_context = self._ssl_context if version >= _FIRST_SECURE_VERSION else None
+        if self._requires_encryption and ssl_context is None:
+            raise HislipError(
+                FatalErrorCode.SECURE_CONNECTION_FAILED,
+                "Encryption is required, and needs HiSLIP 2.0",
+            )
         session_id = secrets.randbelow(1 << 16)
         while session_id in self._clients:
             session_id = secrets.randbelow(1 << 16)
         lock = self._locks.setdefault(instrument, InstrumentLock())
-        client = _Client(Session(instrument), lock, reader, writer, self._max_message_length)
+        client = _Client(
+            Session(instrument),
+            lock,
+            channel,
+            self._max_message_length,
+            ssl_context,
+            self._requires_encryption,
+        )
         self._clients[session_id] = client
         try:
-            version = min(message.parameter >> 16, PROTOCOL_VERSION)
             response = Message(
-                MessageType.INITIALIZE_RESPONSE, parameter=version << 16 | session_id
+                MessageType.INITIALIZE_RESPONSE, client.mode, version << 16 | session_id
             )
-            writer.write(bytes(response))
+            channel.write(bytes(response))
             await client.serve_synchronous()
         finally:
             del self._clients[session_id]
@@ -142,17 +200,17 @@ class _Client:
         self,
         session: Session,
         lock: InstrumentLock,
-        reader: asyncio.StreamReader,
-        writer: asyncio.StreamWriter,
+        channel: Channel,
         max_message_length: int,
+        ssl_context: ssl.SSLContext | None,
+        requires_encryption: bool,
     ) -> None:
         self._session = session
         self._status = session.status
         self._status.on_service_request = self._request_service
         self._lock = lock
-        self._reader = reader
-        self._writer = writer
-        self._async_writer: asyncio.StreamWriter | None = None
+        self._synchronous = channel
+        self._asynchronous: Channel | None = None
         self._max_message_length = max_message_length
         self._max_answer_payload = max_message_length
 
@@ -162,7 +220,13 @@ class _Client:
         self._clears = 0
         self._is_clearing = False
         self._last_id: int | None = None
+        self._last_answer_id = _BEFORE_FIRST_ID
         self._is_closed = False
+
+        self._ssl_context = ssl_context
+        self._requires_encryption = requires_encryption
+        # The message that must come next on the synchronous channel to switch the encryption
+        self._expected_switch: MessageType | None = None
 
         # In the synchronized mode, a client reads each answer before it sends the next message. In
         # the overlapped mode, it can send several and read the answers later. The client chooses
@@ -179,7 +243,13 @@ class _Client:
     @property
     def is_complete(self) -> bool:
         """True once the client has opened the asynchronous channel."""
-        return self._async_writer is not None
+        return self._asynchronous is not None
+
+    @property
+    def mode(self) -> int:
+        """The control code that tells the client how the connection works."""
+        mode = _OVERLAPPED if self._is_overlapped else 0
+        return mode | _ENCRYPTION_IS_REQUIRED if self._requires_encryption else mode
 
     async def serve_synchronous(self) -> None:
         """Run until the client closes the connection and all its commands have ended."""
@@ -200,24 +270,24 @@ class _Client:
                 await asyncio.gather(self._lock_task, return_exceptions=True)
             while self._lock.is_held_by(self):
                 self._lock.release(self)
-            if self._async_writer is not None:
-                self._async_writer.close()
+            if self._asynchronous is not None:
+                self._asynchronous.close()
 
     def _check_setup(self) -> None:
         if not self.is_complete:
-            self._writer.transport.abort()
+            self._synchronous.abort()
 
     async def _read_synchronous(self) -> None:
         while True:
             try:
-                message = await read_message(self._reader, self._max_message_length)
+                message = await read_message(self._synchronous, self._max_message_length)
                 if message is None:
                     return
                 await self._receive(message)
             except HislipError as error:
-                await self._send(self._writer, error.reply)
+                await self._send(self._synchronous, error.reply)
                 if error.is_fatal:
-                    await self._send(self._async_writer, error.reply)
+                    await self._send(self._asynchronous, error.reply)
                     return
                 if (
                     error.type_number in (MessageType.DATA, MessageType.DATA_END)
@@ -235,6 +305,12 @@ class _Client:
             raise HislipError(
                 FatalErrorCode.CHANNELS_NOT_ESTABLISHED, "The asynchronous channel is missing"
             )
+        self._check_encryption(self._synchronous, message)
+        if self._expected_switch and message.type not in (self._expected_switch, *_ERRORS):
+            raise HislipError(
+                FatalErrorCode.SECURE_CONNECTION_FAILED,
+                f"{self._expected_switch.name} must come before {message.type.name}",
+            )
         match message.type:
             case MessageType.DATA | MessageType.DATA_END | MessageType.TRIGGER:
                 if self._is_clearing:
@@ -250,6 +326,14 @@ class _Client:
                 self._last_id = None
                 self._is_overlapped = bool(message.control_code & _OVERLAPPED)
                 self._next_answer_id = _FIRST_ID
+            case MessageType.START_TLS if self._expected_switch and self._ssl_context:
+                self._expected_switch = None
+                await self._synchronous.start_tls(self._ssl_context)
+                return
+            case MessageType.END_TLS if self._expected_switch:
+                self._expected_switch = None
+                await self._synchronous.end_tls()
+                return
             case _:
                 _handle_other(message)
                 return
@@ -264,8 +348,10 @@ class _Client:
                 program.clear()
                 is_too_long = False
                 self._completed_id = None
-                mode = message.control_code & _OVERLAPPED
-                await self._send(self._writer, Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE, mode))
+                self._last_answer_id = _BEFORE_FIRST_ID
+                await self._send(
+                    self._synchronous, Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE, self.mode)
+                )
                 continue
             if not await self._may_run(entry):
                 continue
@@ -307,7 +393,7 @@ class _Client:
     def _is_completed(self, message_id: int) -> bool:
         if self._completed_id is None:
             # Before its first message, a client sends 0xFFFFFEFE, and some send 0
-            return message_id in (_FIRST_ID - 2, 0)
+            return message_id in (_BEFORE_FIRST_ID, 0)
         # The numbers start again at 0 after the highest one
         return (self._completed_id - message_id) & 0xFFFFFFFF < 1 << 31
 
@@ -340,9 +426,9 @@ class _Client:
             else:
                 self._session.errors.push(ScpiError(-410))
                 next_id = self._interrupting.message.parameter
-                await self._send(self._writer, Message(MessageType.INTERRUPTED, 0, next_id))
+                await self._send(self._synchronous, Message(MessageType.INTERRUPTED, 0, next_id))
                 await self._send(
-                    self._async_writer, Message(MessageType.ASYNC_INTERRUPTED, 0, next_id)
+                    self._asynchronous, Message(MessageType.ASYNC_INTERRUPTED, 0, next_id)
                 )
                 return
         await self._send_answer(answer, message_id)
@@ -359,46 +445,50 @@ class _Client:
                 # The answers have numbers of their own
                 message_id = self._next_answer_id
                 self._next_answer_id = (message_id + 2) & 0xFFFFFFFF
-            await self._send(self._writer, Message(message_type, 0, message_id, part))
+            self._last_answer_id = message_id
+            await self._send(self._synchronous, Message(message_type, 0, message_id, part))
             if not answer:
                 return
 
-    async def _send(self, writer: asyncio.StreamWriter | None, message: Message) -> None:
-        if writer is None:
+    async def _send(self, channel: Channel | None, message: Message) -> None:
+        if channel is None:
             return
         try:
-            writer.write(bytes(message))
-            await writer.drain()
+            channel.write(bytes(message))
+            await channel.drain()
         except OSError:
             # The client is gone. What it sent before is still carried out.
             pass
 
-    async def serve_asynchronous(
-        self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
-    ) -> None:
+    async def serve_asynchronous(self, channel: Channel) -> None:
         """Answer on the asynchronous channel until one of the channels is closed."""
-        self._async_writer = writer
-        await self._send(writer, Message(MessageType.ASYNC_INITIALIZE_RESPONSE))
+        self._asynchronous = channel
+        features = _CAN_ENCRYPT if self._ssl_context else 0
+        await self._send(channel, Message(MessageType.ASYNC_INITIALIZE_RESPONSE, features))
         try:
             while True:
                 try:
-                    message = await read_message(reader, _MAX_ASYNC_PAYLOAD)
+                    message = await read_message(channel, _MAX_ASYNC_PAYLOAD)
                     if message is None:
                         return
+                    self._check_encryption(channel, message)
+                    if message.type in (MessageType.ASYNC_START_TLS, MessageType.ASYNC_END_TLS):
+                        await self._switch_encryption(channel, message)
+                        continue
                     reply = self._receive_asynchronous(message)
                 except HislipError as error:
                     if error.is_fatal:
-                        await self._send(self._writer, error.reply)
-                        await self._send(writer, error.reply)
+                        await self._send(self._synchronous, error.reply)
+                        await self._send(channel, error.reply)
                         return
                     reply = error.reply
                 if reply is not None:
-                    await self._send(writer, reply)
+                    await self._send(channel, reply)
         except asyncio.IncompleteReadError:
             return
         finally:
             # The client closes both channels, but commands can still be on their way on the other
-            asyncio.get_running_loop().call_later(_CLOSE_TIMEOUT, self._writer.transport.abort)
+            asyncio.get_running_loop().call_later(_CLOSE_TIMEOUT, self._synchronous.abort)
 
     def _receive_asynchronous(self, message: Message) -> Message | None:
         match message.type:
@@ -435,7 +525,7 @@ class _Client:
                 self._end_lock_request()
                 self._lock.signal.notify()
                 self._status.message_available = False
-                return Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE, int(self._is_overlapped))
+                return Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE, self.mode)
             case MessageType.ASYNC_LOCK:
                 self._start_lock_request(message)
                 return None
@@ -457,11 +547,67 @@ class _Client:
                 _handle_other(message)
                 return None
 
+    def _check_encryption(self, channel: Channel, message: Message) -> None:
+        if (
+            self._requires_encryption
+            and not channel.is_encrypted
+            and message.type not in _UNENCRYPTED
+        ):
+            raise HislipError(
+                FatalErrorCode.SECURE_CONNECTION_FAILED,
+                f"{message.type.name} is not allowed before the encryption",
+            )
+
+    async def _switch_encryption(self, channel: Channel, message: Message) -> None:
+        """Start or end TLS on the asynchronous channel, and prepare it for the other one."""
+        if len(message.payload) != 4:
+            raise HislipError(ErrorCode.UNIDENTIFIED, "The message ID must have 4 bytes")
+        starts = message.type is MessageType.ASYNC_START_TLS
+        if starts:
+            response_type = MessageType.ASYNC_START_TLS_RESPONSE
+            is_possible = self._ssl_context is not None and not channel.is_encrypted
+        else:
+            response_type = MessageType.ASYNC_END_TLS_RESPONSE
+            is_possible = channel.is_encrypted and not self._requires_encryption
+        if not is_possible:
+            result = _SWITCH_ERROR
+        elif not self._is_idle(message.parameter, int.from_bytes(message.payload, "big")):
+            result = _SWITCH_BUSY
+        else:
+            result = _SWITCH_SUCCESS
+        # From here to the start of TLS, no other message may be sent, so do not wait in between
+        channel.write(bytes(Message(response_type, result)))
+        if result != _SWITCH_SUCCESS:
+            return
+        self._status.message_available = False
+        if starts:
+            assert self._ssl_context is not None
+            self._expected_switch = MessageType.START_TLS
+            await channel.start_tls(self._ssl_context)
+        else:
+            self._expected_switch = MessageType.END_TLS
+            await channel.end_tls()
+
+    def _is_idle(self, sent_id: int, received_id: int) -> bool:
+        """True if no message is on its way or waits for its turn on the synchronous channel.
+
+        The IDs are those of the last messages that the client has sent and received.
+        """
+        assert self._asynchronous is not None
+        return (
+            not self._is_clearing
+            and self._expected_switch is None
+            and self._synchronous.is_encrypted == self._asynchronous.is_encrypted
+            and self._completed_id == self._last_id
+            and sent_id == (_BEFORE_FIRST_ID if self._last_id is None else self._last_id)
+            and received_id == self._last_answer_id
+        )
+
     def _request_service(self) -> None:
         # The conditions of the instrument can still change after the client is gone
-        if self._async_writer is not None and not self._async_writer.is_closing():
+        if self._asynchronous is not None and not self._asynchronous.is_closing():
             message = Message(MessageType.ASYNC_SERVICE_REQUEST, self._status.byte)
-            self._async_writer.write(bytes(message))
+            self._asynchronous.write(bytes(message))
 
     def _start_lock_request(self, message: Message) -> None:
         if message.control_code not in (_RELEASE, _REQUEST):
@@ -485,21 +631,21 @@ class _Client:
             await self._progress.wait_for(lambda: self._is_completed(message.parameter))
             result = self._lock.release(self)
         self._lock_request = None
-        await self._send(self._async_writer, Message(MessageType.ASYNC_LOCK_RESPONSE, result))
+        await self._send(self._asynchronous, Message(MessageType.ASYNC_LOCK_RESPONSE, result))
 
     def _end_lock_request(self) -> None:
         """Finish the lock request because of a device clear."""
         message, self._lock_request = self._lock_request, None
         if message is None:
             return
-        assert self._lock_task is not None and self._async_writer is not None
+        assert self._lock_task is not None and self._asynchronous is not None
         self._lock_task.cancel()
         if message.control_code == _RELEASE:
             # HiSLIP does not want a confirmation in this case
             self._lock.release(self)
         else:
             response = Message(MessageType.ASYNC_LOCK_RESPONSE, LockResult.FAILED)
-            self._async_writer.write(bytes(response))
+            self._asynchronous.write(bytes(response))
 
 
 def _handle_other(message: Message) -> None:
