@@ -7,6 +7,7 @@ import ssl
 import h2.connection
 import h2.events
 import pytest
+import trustme
 
 from lxi_host.identification import Identification, NetworkInterface
 from lxi_host.web import WebApp
