@@ -128,6 +128,24 @@ def test_other_requests():
     assert int(headers["content-length"]) == len(request(app, "/lxi")[2])
 
 
+@pytest.mark.parametrize(
+    ("path", "method", "host", "status", "title"),
+    [
+        ("/lxi/identification", "POST", b"device", 405, "Method Not Allowed"),
+        ("/lxi/identification", "GET", None, 400, "Bad Request"),
+        ("/lxi/unknown", "GET", b"device", 404, "Not Found"),
+    ],
+)
+def test_errors_come_as_problem_details(path, method, host, status, title):
+    app = WebApp(device)
+    actual, headers, body = request(app, path, method=method, host=host)
+    assert (actual, headers["content-type"]) == (status, "application/xml")
+    schema = request(app, "/lxi/schemas/LXIProblemDetails/1.0")[2]
+    details = xmlschema.XMLSchema(schema.decode()).to_dict(body.decode())
+    assert details["Title"] == title
+    assert details["Detail"]
+
+
 def test_logo(tmp_path):
     assert "<img" not in request(WebApp(device), "/lxi")[2].decode()
     logo = tmp_path / "logo.png"
