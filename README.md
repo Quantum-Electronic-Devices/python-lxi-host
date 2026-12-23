@@ -177,6 +177,10 @@ Python 3.12 or newer on Linux or Windows.
     mypy
     pytest --cov
 
+CI also runs the [LXI validator](https://github.com/Quantum-Electronic-Devices/lxi-validator) against
+the example device in `tests/conformance`. `known-faults.txt` there lists what the library does not do
+yet.
+
 `requirements-dev.txt` pins every library, with hashes, for development and CI. A program that uses
 this package should pin its libraries in the same way. After a change of the dependencies in
 `pyproject.toml`, or to get newer versions, write the file again with [uv](https://docs.astral.sh/uv/):
