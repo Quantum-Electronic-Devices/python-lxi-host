@@ -62,6 +62,10 @@ HTTP/2 is available with `http2=True` and the extra `http2`. It is off by defaul
 
 Linux only lets programs with the right to do so listen on ports below 1024.
 
+LXI requires an indicator that shows which device belongs to the page, for example a light.
+`WebApp(identify, set_indicator=blink)` adds a button for it, and calls `await blink(True)` or
+`await blink(False)`.
+
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
 is not part of this library.
 

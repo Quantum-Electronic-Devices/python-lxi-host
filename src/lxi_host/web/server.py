@@ -12,7 +12,8 @@ from typing import Any, override
 import uvicorn
 
 from .._tls import ReplaceableContext, create_ssl_context
-from .app import Receive, Scope, Send, get_host
+from .app import Send, get_host
+from .forms import Receive, Scope
 
 DEFAULT_PORT = 443
 DEFAULT_REDIRECT_PORT = 80

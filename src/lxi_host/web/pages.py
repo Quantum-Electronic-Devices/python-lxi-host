@@ -17,6 +17,7 @@ table { border-collapse: collapse; width: 100%; }
 th, td { text-align: left; vertical-align: top; padding: .4rem .5rem;
   border-bottom: 1px solid #8886; overflow-wrap: anywhere; }
 th { width: 40%; font-weight: 600; }
+button { font: inherit; padding: .3rem .8rem; margin-left: .5rem; }
 """
 
 
@@ -28,8 +29,11 @@ def read_logo(path: Path) -> str:
     return f"data:{content_type};base64,{base64.b64encode(path.read_bytes()).decode()}"
 
 
-def welcome_page(device: Identification, logo: str | None) -> str:
-    """The page that shows what the device is and how to reach it."""
+def welcome_page(device: Identification, logo: str | None, is_indicating: bool | None) -> str:
+    """The page that shows what the device is and how to reach it.
+
+    is_indicating is None if there is no indicator.
+    """
     description = device.user_description or (
         f"{device.manufacturer} {device.model} - {device.serial_number}"
     )
@@ -48,8 +52,20 @@ def welcome_page(device: Identification, logo: str | None) -> str:
     for interface in device.interfaces:
         name = f" {interface.name}" if interface.name else ""
         content += f"<h2>Network{escape(name)}</h2>\n{_interface(interface)}"
+    if is_indicating is not None:
+        content += _indicator(is_indicating)
     title = f"LXI – {device.manufacturer}-{device.model}-{device.serial_number}-{description}"
     return _page(title, f"{device.manufacturer} {device.model}", content, logo)
+
+
+def _indicator(is_on: bool) -> str:
+    state, action, label = ("on", "off", "Turn it off") if is_on else ("off", "on", "Turn it on")
+    return f"""<h2>Identify the device</h2>
+<form method="post" action="/lxi">
+<p>The indicator on the device is {state}.
+<button name="indicator" value="{action}">{label}</button></p>
+</form>
+"""
 
 
 def _interface(interface: NetworkInterface) -> str:
