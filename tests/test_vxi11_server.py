@@ -79,9 +79,12 @@ class Channel:
         self.program = program
         return self
 
-    def send(self, procedure, arguments=b""):
+    def pack(self, procedure, arguments=b""):
         header = pack_unsigned(7, 0, 2, *self.program, procedure, 0, 0, 0, 0)
-        self.writer.write(pack_record(header + arguments))
+        return pack_record(header + arguments)
+
+    def send(self, procedure, arguments=b""):
+        self.writer.write(self.pack(procedure, arguments))
 
     async def receive(self, status=0):
         reply = await read_record(self.reader, 1 << 20)
@@ -113,9 +116,12 @@ class Client(Channel):
         self.max_length = result.unsigned()
         return error
 
-    def send_write(self, data, flags=END, io_timeout=PATIENT, lock_timeout=0):
+    def write_call(self, data, flags=END, io_timeout=PATIENT, lock_timeout=0):
         numbers = pack_unsigned(self.link, io_timeout, lock_timeout, flags)
-        self.send(WRITE, numbers + pack_opaque(data))
+        return self.pack(WRITE, numbers + pack_opaque(data))
+
+    def send_write(self, *args, **options):
+        self.writer.write(self.write_call(*args, **options))
 
     async def write(self, data, *args, **options):
         self.send_write(data, *args, **options)
@@ -420,10 +426,9 @@ async def test_lost_connection(instrument):
         second.send(CREATE_LINK, pack_unsigned(0, 1, PATIENT) + pack_opaque(b"inst0"))
         await second.close()
         # These don't need the client
-        first.send_write(b"SLOW")
-        first.send_write(b"VOLT 0")
-        first.writer.transport.abort()
+        first.writer.write(first.write_call(b"SLOW") + first.write_call(b"VOLT 0"))
         await instrument.started.wait()
+        first.writer.transport.abort()
         await asyncio.sleep(0.05)
         instrument.go_on.set()
         assert await third.lock(WAIT_LOCK, PATIENT) == 0
