@@ -3,9 +3,13 @@
 import ssl
 from pathlib import Path
 
-# What NIST SP 800-52 Rev. 2 permits, without the old CBC mode
+# What NIST SP 800-52 Rev. 2 permits and BSI TR-02102-2 (2026-01) recommends, without the old CBC
+# mode
 _TLS12_CIPHERS = "ECDHE+AESGCM"
 _TLS13_CIPHERS = "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"
+# The key exchange. BSI TR-02102-2 doesn't list X25519, which is the default. Every client with
+# TLS 1.3 has to support this curve, and Python before 3.15 can only set a single one.
+_CURVE = "prime256v1"
 
 
 def create_ssl_context(certificate: Path, key: Path) -> ssl.SSLContext:
@@ -13,6 +17,9 @@ def create_ssl_context(certificate: Path, key: Path) -> ssl.SSLContext:
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     # LXI Device Specification 1.6.2, chapter 9.1
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    # BSI TR-02102-2, chapter 3.3.4.1
+    context.options |= ssl.OP_NO_RENEGOTIATION
+    context.set_ecdh_curve(_CURVE)
     context.set_ciphers(_TLS12_CIPHERS)
     # Only Python 3.15 and newer can change the ones of TLS 1.3. The older versions also accept
     # ChaCha20-Poly1305, but only from clients that offer nothing else.
