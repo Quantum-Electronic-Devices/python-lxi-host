@@ -125,3 +125,20 @@ def test_start_twice():
 def test_long_entries_are_rejected():
     with pytest.raises(ValueError, match="Model"):
         Service("_lxi._tcp", 80, {"Model": "x" * 250})
+
+
+def test_error_while_announcing(monkeypatch):
+    async def fail(self, info):
+        raise OSError("No network")
+
+    async def scenario():
+        device = announcement("LXI test G", "lxi-test-g")
+        with monkeypatch.context() as patch:
+            patch.setattr(AsyncZeroconf, "async_register_service", fail)
+            with pytest.raises(OSError, match="No network"):
+                await device.start()
+        # Nothing is left of the failed try
+        await device.start()
+        await device.close()
+
+    run(scenario())
