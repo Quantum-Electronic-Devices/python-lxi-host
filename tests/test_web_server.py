@@ -249,3 +249,52 @@ def test_http2(files, client_context):
             await server.close()
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize("http2", [False, True])
+def test_reload_certificate(authority, client_context, tmp_path, http2):
+    paths = tmp_path / "device.crt", tmp_path / "device.key"
+
+    def write(key_type):
+        certificate = authority.issue_cert("127.0.0.1", key_type=key_type)
+        certificate.cert_chain_pems[0].write_to_path(paths[0])
+        certificate.private_key_pem.write_to_path(paths[1])
+        return ssl.PEM_cert_to_DER_cert(paths[0].read_text())
+
+    async def connect(port):
+        reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=client_context)
+        connection = writer.get_extra_info("ssl_object")
+        return writer, connection.getpeercert(True), connection.selected_alpn_protocol()
+
+    async def main():
+        client_context.set_alpn_protocols(["h2", "http/1.1"])
+        protocol = "h2" if http2 else "http/1.1"
+        first = write(trustme.KeyType.ECDSA)
+        server = WebServer(
+            WebApp(identify), *paths, "127.0.0.1", 0, redirect_port=None, http2=http2
+        )
+        await server.start()
+        writers = []
+        try:
+            writer, *result = await connect(server.port)
+            writers.append(writer)
+            assert result == [first, protocol]
+            # Also with a key of another kind
+            second = write(trustme.KeyType.RSA)
+            server.reload_certificate()
+            writer, *result = await connect(server.port)
+            writers.append(writer)
+            assert result == [second, protocol]
+            # Files that are not valid change nothing
+            paths[0].write_text("nonsense")
+            with pytest.raises(OSError):
+                server.reload_certificate()
+            writer, *result = await connect(server.port)
+            writers.append(writer)
+            assert result == [second, protocol]
+        finally:
+            for writer in writers:
+                writer.close()
+            await server.close()
+
+    asyncio.run(main())
