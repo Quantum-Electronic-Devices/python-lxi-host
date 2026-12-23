@@ -6,6 +6,7 @@ the order of that chapter, because the schema prescribes the order of the elemen
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+from importlib import resources
 from xml.etree import ElementTree
 
 NAMESPACE = "http://lxistandard.org/schemas/InstrumentIdentification/2.0"
@@ -128,6 +129,12 @@ class Identification:
         return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
 
 
+def read_schema() -> bytes:
+    """Return the schema of the document, which the device has to serve at SCHEMA_PATH."""
+    schemas = resources.files("lxi_host") / "schemas"
+    return (schemas / "InstrumentIdentification" / "2.0.xsd").read_bytes()
+
+
 def _add(parent: ElementTree.Element, name: str, value: str | bool | None) -> None:
     """Add an element with a text, or nothing if there is no value."""
     if value is None:
@@ -138,9 +145,7 @@ def _add(parent: ElementTree.Element, name: str, value: str | bool | None) -> No
 
 
 def _add_interface(parent: ElementTree.Element, interface: NetworkInterface) -> None:
-    element = ElementTree.SubElement(
-        parent, "Interface", {"xsi:type": "NetworkInformation", "InterfaceType": "LXI"}
-    )
+    element = ElementTree.SubElement(parent, "Interface", InterfaceType="LXI")
     if interface.name is not None:
         element.set("InterfaceName", interface.name)
     if interface.ip_type is not None:

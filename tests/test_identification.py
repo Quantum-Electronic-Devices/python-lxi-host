@@ -1,6 +1,7 @@
 from xml.etree import ElementTree
 
 import pytest
+import xmlschema
 
 from lxi_host.identification import (
     NAMESPACE,
@@ -8,8 +9,10 @@ from lxi_host.identification import (
     Identification,
     NetworkInterface,
     Subinstrument,
+    read_schema,
 )
 
+SCHEMA = xmlschema.XMLSchema(read_schema().decode())
 XSI = "{http://www.w3.org/2001/XMLSchema-instance}"
 INTERFACE = NetworkInterface(
     address_strings=["TCPIP::192.168.1.2::hislip0::INSTR", "TCPIP::192.168.1.2::5025::SOCKET"],
@@ -26,8 +29,10 @@ INTERFACE = NetworkInterface(
 
 
 def read(document):
-    """Parse the document again. Return the root and the names of its children in order."""
-    root = ElementTree.fromstring(document.to_xml("http://192.168.1.2/"))
+    """Check the document against the LXI schema. Return the root and the names in it."""
+    xml = document.to_xml("http://192.168.1.2/")
+    SCHEMA.validate(xml.decode())
+    root = ElementTree.fromstring(xml)
     return root, names(root)
 
 
@@ -102,7 +107,6 @@ def test_network_interface():
     root, _ = read(Identification("Maker", "Laser", "42", "1.0", [INTERFACE]))
     interface = find(root, "Interface")
     assert interface.attrib == {
-        f"{XSI}type": "NetworkInformation",
         "InterfaceType": "LXI",
         "InterfaceName": "eth0",
         "IPType": "IPv4",
