@@ -9,6 +9,7 @@ from typing import Any
 
 from .errors import ErrorQueue, ScpiError
 from .parameters import ArbitraryText, Parameter, split_mnemonic
+from .status import Status, add_status_commands
 
 SCPI_VERSION = "1999.0"
 _MAX_IDENTITY_LENGTH = 72
@@ -45,10 +46,15 @@ class Context:
     instrument: "Instrument"
     user: str | None
     """The name of the logged-in user, or None if the client did not log in."""
-    errors: ErrorQueue
-    """The errors of this client."""
+    status: Status
+    """The errors and status registers of this client."""
     suffixes: tuple[int, ...] = ()
     """The number for each # in the pattern of the command. It is 1 if the client left it out."""
+
+    @property
+    def errors(self) -> ErrorQueue:
+        """The errors of this client."""
+        return self.status.errors
 
 
 Handler = Callable[..., Awaitable[Any]]
@@ -109,9 +115,9 @@ class Instrument:
         self.identity = identity
         self._commands: list[Command] = []
         self.command("*IDN?")(_identify)
-        self.command("*CLS")(_clear)
         self.command("SYSTem:ERRor[:NEXT]?")(_next_error)
         self.command("SYSTem:VERSion?")(_version)
+        add_status_commands(self)
 
     def command(self, pattern: str, *parameters: Parameter) -> Callable[[Handler], Handler]:
         """Call the decorated coroutine function when a client sends this command.
@@ -150,10 +156,6 @@ class Instrument:
 
 async def _identify(context: Context) -> ArbitraryText:
     return ArbitraryText(context.instrument.identity)
-
-
-async def _clear(context: Context) -> None:
-    context.errors.clear()
 
 
 async def _next_error(context: Context) -> str:

@@ -6,12 +6,13 @@ from .errors import ErrorQueue, ScpiError
 from .instrument import Context, Instrument
 from .parameters import ArbitraryText, format_value
 from .parser import Unit, parse
+from .status import Status
 
 _logger = logging.getLogger(__name__)
 
 
 class Session:
-    """Runs the messages of one client. Each client has its own error queue.
+    """Runs the messages of one client. Each client has its own errors and status registers.
 
     The network server sets the user once the client has logged in.
     """
@@ -19,7 +20,12 @@ class Session:
     def __init__(self, instrument: Instrument, user: str | None = None) -> None:
         self.instrument = instrument
         self.user = user
-        self.errors = ErrorQueue()
+        self.status = Status()
+
+    @property
+    def errors(self) -> ErrorQueue:
+        """The errors that the client has not read yet."""
+        return self.status.errors
 
     async def execute(self, message: str) -> str | None:
         """Run the commands of a message in order. Return the answers, or None if there are none.
@@ -48,7 +54,7 @@ class Session:
     async def _run(self, unit: Unit) -> str | None:
         command, suffixes = self.instrument.find(unit.header)
         values = command.parse(unit.parameters)
-        context = Context(self.instrument, self.user, self.errors, suffixes)
+        context = Context(self.instrument, self.user, self.status, suffixes)
         try:
             result = await command.handler(context, *values)
             if not command.is_query:
