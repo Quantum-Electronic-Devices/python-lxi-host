@@ -60,6 +60,19 @@ await server.close()
 A message ends with a newline. A raw TCP connection has no login, so `context.user` is `None`. A
 program can run several servers, each with its own instrument and port.
 
+`HislipServer` does the same with HiSLIP, the protocol behind VISA addresses such as
+`TCPIP::192.168.1.2::hislip0::INSTR`. One server can offer several instruments:
+
+```python
+from lxi_host.hislip import HislipServer
+
+server = HislipServer({"hislip0": instrument, "hislip1": other_instrument})
+await server.start()
+```
+
+A command that is running is never cut off by its client, neither by a lost connection nor by a HiSLIP
+device clear. A device clear only drops the commands that have not started yet.
+
 ## Development
 
 Python 3.11 or newer on Linux or Windows.

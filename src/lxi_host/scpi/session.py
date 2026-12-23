@@ -21,11 +21,20 @@ class Session:
         self.instrument = instrument
         self.user = user
         self.status = Status()
+        self._clears = 0
 
     @property
     def errors(self) -> ErrorQueue:
         """The errors that the client has not read yet."""
         return self.status.errors
+
+    def device_clear(self) -> None:
+        """Drop the message that is running (IEEE 488.2, chapter 5.8).
+
+        The command that is running ends normally, but the commands after it are not started, and
+        there is no answer. Errors and settings are kept.
+        """
+        self._clears += 1
 
     async def execute(self, message: str) -> str | None:
         """Run the commands of a message in order. Return the answers, or None if there are none.
@@ -34,8 +43,11 @@ class Session:
         that can't be carried out, the message continues. IEEE 488.2 allows both.
         """
         answers: list[str] = []
+        clears = self._clears
         try:
             for unit in parse(message):
+                if self._clears != clears:
+                    return None
                 try:
                     if unit.is_query and answers and isinstance(answers[-1], ArbitraryText):
                         raise ScpiError(-440)
@@ -49,7 +61,7 @@ class Session:
                         answers.append(answer)
         except ScpiError as error:
             self.errors.push(error)
-        return ";".join(answers) if answers else None
+        return ";".join(answers) if answers and self._clears == clears else None
 
     async def _run(self, unit: Unit) -> str | None:
         command, suffixes = self.instrument.find(unit.header)
