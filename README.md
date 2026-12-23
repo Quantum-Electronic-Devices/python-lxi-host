@@ -21,22 +21,22 @@ has been tested for LXI conformance.
 ```python
 from lxi_host.scpi import Identity, Instrument, Number, ScpiError, Session
 
-laser = Instrument(Identity("Maker", "Laser", serial_number="42", firmware="1.0"))
+instrument = Instrument(Identity("Maker", "Model 1", serial_number="42", firmware="1.0"))
 
 
-@laser.command("SOURce:POWer", Number("W", minimum=0, maximum=5))
-async def set_power(context, power):
+@instrument.command("SOURce:VOLTage", Number("V", minimum=0, maximum=5))
+async def set_voltage(context, voltage):
     if context.user is None:
         raise ScpiError(-203, "log in first")
-    await hardware.set_power(power)
+    await hardware.set_voltage(voltage)
 
 
-@laser.command("MEASure:POWer?")
-async def measure_power(context):
-    return await hardware.measure_power()
+@instrument.command("MEASure:VOLTage?")
+async def measure_voltage(context):
+    return await hardware.measure_voltage()
 
 
-answer = await Session(laser, user="alice").execute("SOUR:POW 20 mW;:MEAS:POW?")
+answer = await Session(instrument, user="alice").execute("SOUR:VOLT 20 mV;:MEAS:VOLT?")
 ```
 
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
@@ -51,7 +51,7 @@ do depends on the instrument, so the program has to add them.
 ```python
 from lxi_host.scpi import TcpServer
 
-server = TcpServer(laser, port=5025)
+server = TcpServer(instrument, port=5025)
 await server.start()
 ...
 await server.close()
