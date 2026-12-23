@@ -9,7 +9,7 @@ has been tested for LXI conformance.
 ## Planned parts
 
 - SCPI commands that call Python coroutines
-- SCPI over a raw TCP socket (port 5025)
+- SCPI over a raw TCP socket (port 5025), also with TLS
 - HiSLIP 2.0 (port 4880), including locking, TLS and login
 - Discovery with mDNS and DNS-SD
 - The LXI identification document and web pages
@@ -118,6 +118,14 @@ await server.close()
 
 A message ends with a newline. A raw TCP connection has no login, so `context.user` is `None`. A
 program can run several servers, each with its own instrument and port.
+
+With a certificate, the server only accepts encrypted connections (TLS):
+
+```python
+server = TcpServer(instrument, port=5026, certificate=Path("device.crt"), key=Path("device.key"))
+```
+
+After the files have changed, `server.reload_certificate()` uses them for new connections.
 
 `HislipServer` does the same with HiSLIP, the protocol behind VISA addresses such as
 `TCPIP::192.168.1.2::hislip0::INSTR`. One server can offer several instruments:
