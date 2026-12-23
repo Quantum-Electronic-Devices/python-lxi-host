@@ -125,8 +125,9 @@ class Conditions:
 class ConditionEvents:
     """The conditions that have changed since a client last asked."""
 
-    def __init__(self, conditions: Conditions) -> None:
+    def __init__(self, conditions: Conditions, on_change: Callable[[], None]) -> None:
         self.conditions = conditions
+        self._on_change = on_change
         self.events = 0
         self.preset()
         conditions.add_register(self)
@@ -139,6 +140,7 @@ class ConditionEvents:
     def note_change(self, previous: int, value: int) -> None:
         self.events |= value & ~previous & self.positive_transition
         self.events |= previous & ~value & self.negative_transition
+        self._on_change()
 
     def read_events(self) -> int:
         """Return the events and clear them."""
@@ -150,19 +152,58 @@ class Status:
     """The errors and events that a client has not read yet, and which of them it wants to see."""
 
     def __init__(self, operation: Conditions, questionable: Conditions) -> None:
-        self.operation = ConditionEvents(operation)
-        self.questionable = ConditionEvents(questionable)
+        self.operation = ConditionEvents(operation, self.update)
+        self.questionable = ConditionEvents(questionable, self.update)
         self.errors = ErrorQueue(on_error=self._note_error)
         # A new client has not seen yet that the instrument was switched on
         self.events = Event.POWER_ON
         self.event_enable = 0
         self.service_request_enable = 0
-        self.message_available = False
+        self.on_service_request: Callable[[], None] | None = None
+        """Called when the client should look at its status byte. A server sets it."""
+        self._message_available = False
+        self._reasons = 0
+        self._is_requesting = False
+
+    @property
+    def message_available(self) -> bool:
         """Set by a server that knows whether the client has read its last answer."""
+        return self._message_available
+
+    @message_available.setter
+    def message_available(self, value: bool) -> None:
+        self._message_available = value
+        self.update()
+
+    def update(self) -> None:
+        """Request service if there is a new reason for it (IEEE 488.2, chapter 11.3.3.1).
+
+        Errors, conditions and answers do this by themselves, and the session after each command.
+        """
+        previous, self._reasons = self._reasons, self.byte & self.service_request_enable
+        if not self._reasons:
+            self._is_requesting = False
+        elif self._reasons & ~previous and not self._is_requesting:
+            self._is_requesting = True
+            if self.on_service_request is not None:
+                self.on_service_request()
+
+    def poll(self, message_available: bool) -> int:
+        """Return the status byte like a serial poll.
+
+        Instead of the master summary, it tells whether the client was asked to look. This ends the
+        request, and only a new reason leads to the next one.
+        """
+        byte = self.get_byte(message_available) & ~StatusBit.MASTER_SUMMARY
+        if self._is_requesting:
+            byte |= StatusBit.MASTER_SUMMARY
+        self._is_requesting = False
+        return int(byte)
 
     def _note_error(self, error: ScpiError) -> None:
         # The positive numbers belong to the instrument
         self.events |= _EVENT_OF_HUNDRED.get(-error.number // 100, Event.DEVICE_ERROR)
+        self.update()
 
     @property
     def byte(self) -> int:

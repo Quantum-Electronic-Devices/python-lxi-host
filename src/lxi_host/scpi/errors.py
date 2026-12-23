@@ -97,15 +97,15 @@ class ErrorQueue:
 
     def push(self, error: ScpiError) -> None:
         """Add an error. If the queue is full, "Queue overflow" replaces the newest one."""
-        if self._on_error:
-            self._on_error(error)
+        errors = [error]
         if len(self._errors) < self._size:
             self._errors.append(error)
-            return
-        overflow = ScpiError(-350)
-        self._errors[-1] = overflow
+        else:
+            errors.append(ScpiError(-350))
+            self._errors[-1] = errors[-1]
         if self._on_error:
-            self._on_error(overflow)
+            for error in errors:
+                self._on_error(error)
 
     def pop(self) -> str:
         """Remove the oldest error and return it in the format of SYSTem:ERRor?."""

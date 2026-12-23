@@ -145,6 +145,7 @@ class _Client:
     ) -> None:
         self._session = session
         self._status = session.status
+        self._status.on_service_request = self._request_service
         self._lock = lock
         self._reader = reader
         self._writer = writer
@@ -401,9 +402,7 @@ class _Client:
                     is_available = self._status.message_available
                 if message.control_code & 1:
                     self._status.message_available = False
-                return Message(
-                    MessageType.ASYNC_STATUS_RESPONSE, self._status.get_byte(is_available)
-                )
+                return Message(MessageType.ASYNC_STATUS_RESPONSE, self._status.poll(is_available))
             case MessageType.ASYNC_DEVICE_CLEAR:
                 self._clears += 1
                 self._is_clearing = True
@@ -432,6 +431,12 @@ class _Client:
             case _:
                 _handle_other(message)
                 return None
+
+    def _request_service(self) -> None:
+        # The conditions of the instrument can still change after the client is gone
+        if self._async_writer is not None and not self._async_writer.is_closing():
+            message = Message(MessageType.ASYNC_SERVICE_REQUEST, self._status.byte)
+            self._async_writer.write(bytes(message))
 
     def _start_lock_request(self, message: Message) -> None:
         if message.control_code not in (_RELEASE, _REQUEST):

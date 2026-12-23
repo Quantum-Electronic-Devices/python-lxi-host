@@ -175,3 +175,49 @@ def test_conditions_have_15_bits(instrument):
     for value in -1, 32768:
         with pytest.raises(ValueError):
             instrument.operation.value = value
+
+
+@pytest.fixture
+def requests(instrument):
+    """A client and the status bytes at the time of its service requests."""
+    session = Session(instrument)
+    session.status.clear()
+    status_bytes = []
+    session.status.on_service_request = lambda: status_bytes.append(session.status.byte)
+    return session, status_bytes
+
+
+def test_service_is_requested_for_each_new_reason(requests):
+    session, status_bytes = requests
+    asyncio.run(session.execute("*SRE 36;*ESE 1"))
+    assert status_bytes == []
+    asyncio.run(session.execute("*OPC"))
+    assert status_bytes == [32 + 64]
+    # The client has not looked yet
+    asyncio.run(session.execute("FAIL -200"))
+    assert status_bytes == [32 + 64]
+    assert session.status.poll(False) == 4 + 32 + 64
+    assert session.status.poll(False) == 4 + 32
+    # Neither the poll nor another error is a new reason, but the master summary stays
+    asyncio.run(session.execute("FAIL -200"))
+    assert status_bytes == [32 + 64]
+    assert asyncio.run(session.execute("*STB?")) == str(4 + 32 + 64)
+    # A reason that comes back is a new one
+    asyncio.run(session.execute("*ESR?;*OPC"))
+    assert status_bytes == [32 + 64, 4 + 32 + 64]
+
+
+def test_service_request_ends_with_its_reason(requests):
+    session, status_bytes = requests
+    asyncio.run(session.execute("*OPC;*ESE 1"))
+    assert status_bytes == []
+    asyncio.run(session.execute("*SRE 32"))
+    assert status_bytes == [32 + 64]
+    asyncio.run(session.execute("*CLS"))
+    assert session.status.poll(False) == 0
+
+
+def test_an_error_requests_service_at_once(requests):
+    session, status_bytes = requests
+    asyncio.run(session.execute("*SRE 4;WRONG"))
+    assert status_bytes == [4 + 64]

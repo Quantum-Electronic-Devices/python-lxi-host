@@ -93,6 +93,8 @@ from lxi_host.scpi import Questionable
 instrument.questionable.set(Questionable.TEMPERATURE, sensor.is_too_hot)
 ```
 
+HiSLIP clients that have enabled it with `*SRE` get a service request (SRQ) when their status changes.
+
 `TcpServer` makes the instrument reachable over the network:
 
 ```python

@@ -57,6 +57,7 @@ class Session:
                         raise
                     self.errors.push(error)
                 else:
+                    self.status.update()
                     if answer is not None:
                         answers.append(answer)
         except ScpiError as error:

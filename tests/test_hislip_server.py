@@ -11,7 +11,7 @@ from lxi_host.hislip import (
     MessageType,
     read_message,
 )
-from lxi_host.scpi import Identity, Instrument
+from lxi_host.scpi import Identity, Instrument, Questionable
 
 TIMEOUT = 10
 FIRST_ID = 0xFFFFFF00
@@ -282,6 +282,8 @@ def test_status_query_shows_an_unread_answer(instrument):
             assert await client.status(message_id) == 4 + 32
             release.set()
             assert (await client.sync.receive()).payload == b"1\n"
+            request = await client.asynchronous.receive()
+            assert request == Message(MessageType.ASYNC_SERVICE_REQUEST, 4 + 16 + 32 + 64)
             assert await client.status(message_id) == 4 + 16 + 32 + 64
             # A status query from before the last command does not mean its answer
             assert await client.status(message_id - 2) == 4 + 32
@@ -417,5 +419,51 @@ def test_close_ends_connections_and_running_commands(instrument):
                     assert await channel.receive() is None
                 except ConnectionError:
                     pass
+
+    asyncio.run(main())
+
+
+def test_service_request_for_an_answer(instrument):
+    # As in the LXI Test Procedures
+    async def main():
+        async with running(instrument) as server:
+            client, other = await Client.open(server), await Client.open(server)
+            client.write(b"*CLS;*ESE 32;*SRE 48\n")
+            message_id = client.write(b"*IDN?\n")
+            request = await client.asynchronous.receive()
+            assert request == Message(MessageType.ASYNC_SERVICE_REQUEST, 16 + 64)
+            assert await client.status(message_id) == 16 + 64
+            # The client was told, so there is no request any more, but still an answer
+            assert await client.status(message_id) == 16
+            assert (await client.sync.receive()).payload == IDENTITY
+            assert await client.status(message_id, delivered=True) == 0
+            # The other client has not asked for it
+            await other.query(b"*IDN?\n")
+            assert await other.status(other.next_id) == 0
+
+    asyncio.run(main())
+
+
+def test_service_request_for_a_condition(instrument):
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            message = b"*CLS;*SRE 8;STAT:QUES:ENAB 1;*OPC?\n"
+            assert await client.query(message) == b"1\n"
+            instrument.questionable.set(Questionable.VOLTAGE)
+            request = await client.asynchronous.receive()
+            assert request == Message(MessageType.ASYNC_SERVICE_REQUEST, 8 + 16 + 64)
+            # Reading the event ends the request, so the next one is new
+            assert await client.query(b"STAT:QUES?\n", delivered=True) == b"1\n"
+            instrument.questionable.set(Questionable.VOLTAGE, False)
+            instrument.questionable.set(Questionable.VOLTAGE)
+            assert (await client.asynchronous.receive()).type is MessageType.ASYNC_SERVICE_REQUEST
+            assert await client.status(0, delivered=True) == 8 + 64
+            client.sync.writer.close()
+            client.asynchronous.writer.close()
+            # Nobody is left to be told
+            await asyncio.sleep(0.05)
+            instrument.questionable.set(Questionable.VOLTAGE, False)
+            instrument.questionable.set(Questionable.VOLTAGE)
 
     asyncio.run(main())
