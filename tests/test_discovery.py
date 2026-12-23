@@ -1,7 +1,8 @@
 import asyncio
+import sys
 
 import pytest
-from zeroconf import IPVersion
+from zeroconf import InterfaceChoice, IPVersion
 from zeroconf.asyncio import AsyncServiceInfo, AsyncZeroconf
 
 from lxi_host.discovery import Announcement, Service, identity_entries
@@ -13,9 +14,9 @@ ENTRIES = identity_entries("Maker", "Model 1.2", "42", "1.0")
 SERVICES = [Service("_lxi._tcp", 8080, ENTRIES), Service("_http._tcp", 8080)]
 
 
-def announcement(service_name, hostname, number=1, address=None, services=SERVICES):
-    address = address or f"192.0.2.{number}"
-    return Announcement(service_name, hostname, [address], services, [f"127.0.0.{number + 1}"])
+def announcement(service_name, hostname, number=1, address=None, services=SERVICES, more=()):
+    addresses = [address or f"192.0.2.{number}", *more]
+    return Announcement(service_name, hostname, addresses, services, [f"127.0.0.{number + 1}"])
 
 
 async def look_up(service_name, service_type):
@@ -168,5 +169,61 @@ def test_devices_that_start_at_the_same_moment(hostnames, monkeypatch):
                     assert info.parsed_addresses() == [address]
         finally:
             await asyncio.gather(first.close(), second.close())
+
+    run(scenario())
+
+
+def test_ipv6_addresses():
+    async def scenario():
+        first = announcement("LXI test J", "lxi-test-j", more=["fe80::1", "2001:db8::1"])
+        second = announcement("LXI test K", "lxi-test-j", 2, address="2001:db8::2")
+        try:
+            await first.start()
+            await second.start()
+            # Apple devices want IPv6 addresses to be sent over IPv4 too
+            info = await look_up("LXI test J", "_lxi._tcp")
+            assert set(info.parsed_addresses()) == {"192.0.2.1", "fe80::1", "2001:db8::1"}
+            assert second.hostname == "lxi-test-j-2"
+        finally:
+            await asyncio.gather(first.close(), second.close())
+
+    run(scenario())
+
+
+@pytest.mark.parametrize(
+    ("addresses", "version"),
+    [
+        (["192.0.2.1"], IPVersion.V4Only),
+        (["fe80::1"], IPVersion.V6Only),
+        (["192.0.2.1", "fe80::1"], IPVersion.All),
+    ],
+)
+def test_network_protocol_follows_the_addresses(monkeypatch, addresses, version):
+    class NetworkUsedError(Exception):
+        pass
+
+    def open_sockets(interfaces, ip_version):
+        raise NetworkUsedError(interfaces, ip_version)
+
+    monkeypatch.setattr("lxi_host.discovery.AsyncZeroconf", open_sockets)
+    device = Announcement("LXI test L", "lxi-test-l", addresses, SERVICES)
+    with pytest.raises(NetworkUsedError) as error:
+        run(device.start())
+    assert error.value.args == (InterfaceChoice.All, version)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Linux has no IPv6 multicast on ::1")
+def test_network_without_ipv4():
+    async def scenario():
+        device = Announcement("LXI test M", "lxi-test-m", ["2001:db8::1"], SERVICES, ["::1"])
+        await device.start()
+        client = AsyncZeroconf(["::1"], ip_version=IPVersion.V6Only)
+        try:
+            info = AsyncServiceInfo("_lxi._tcp.local.", "LXI test M._lxi._tcp.local.")
+            assert await info.async_request(client.zeroconf, 3000)
+            assert info.parsed_addresses() == ["2001:db8::1"]
+        finally:
+            await client.async_close()
+            await device.close()
 
     run(scenario())

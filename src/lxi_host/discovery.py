@@ -8,8 +8,8 @@ import ipaddress
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 
-from zeroconf import (  # type: ignore[attr-defined]  # AddressResolverIPv4 is missing in __all__
-    AddressResolverIPv4,
+from zeroconf import (  # type: ignore[attr-defined]  # AddressResolver is missing in __all__
+    AddressResolver,
     DNSAddress,
     DNSService,
     InterfaceChoice,
@@ -22,6 +22,7 @@ from zeroconf.asyncio import AsyncZeroconf
 _MAX_LABEL_BYTES = 63
 _MAX_ENTRY_BYTES = 255
 _LOOKUP_TIMEOUT_MS = 750
+_IPV4_SIZE = 4
 # How long a device that gives up its name needs to say so
 _GOODBYE_TIME = 0.5
 
@@ -73,11 +74,17 @@ class Announcement:
         services: Sequence[Service],
         interfaces: Sequence[str] | InterfaceChoice = InterfaceChoice.All,
     ) -> None:
+        """The addresses can be IPv4 and IPv6 addresses.
+
+        By default, the services are announced on all interfaces, over IPv4 if there is an IPv4
+        address, and over IPv6 if there is an IPv6 address. Otherwise, interfaces has the addresses
+        of the interfaces to use.
+        """
         self.service_name = service_name
         self.hostname = hostname
         self._wanted_service_name = service_name
         self._wanted_hostname = hostname
-        self._addresses = {ipaddress.IPv4Address(address) for address in addresses}
+        self._addresses = {ipaddress.ip_address(address).packed for address in addresses}
         self._services = services
         self._interfaces = interfaces
         self._zeroconf: AsyncZeroconf | None = None
@@ -87,7 +94,7 @@ class Announcement:
         """Find free names and announce the services."""
         if self._zeroconf is not None:
             raise RuntimeError("The services are already announced")
-        zeroconf = AsyncZeroconf(self._interfaces, ip_version=IPVersion.V4Only)
+        zeroconf = AsyncZeroconf(self._interfaces, ip_version=self._ip_version)
         self._zeroconf = zeroconf
         try:
             await self._claim_names(zeroconf)
@@ -101,6 +108,16 @@ class Announcement:
         if zeroconf is not None:
             await zeroconf.async_unregister_all_services()
             await zeroconf.async_close()
+
+    @property
+    def _ip_version(self) -> IPVersion | None:
+        """None leaves the choice to zeroconf, which looks at the interfaces."""
+        if not isinstance(self._interfaces, InterfaceChoice):
+            return None
+        sizes = {len(address) for address in self._addresses}
+        if sizes == {_IPV4_SIZE}:
+            return IPVersion.V4Only
+        return IPVersion.V6Only if _IPV4_SIZE not in sizes else IPVersion.All
 
     async def _claim_names(self, zeroconf: AsyncZeroconf) -> None:
         hostname_number = service_number = 1
@@ -131,11 +148,15 @@ class Announcement:
         between devices in this way.
         """
         others = {
-            ipaddress.IPv4Address(record.address)
+            record.address
             for record in zeroconf.zeroconf.cache.entries_with_name(f"{self.hostname}.local.")
-            if isinstance(record, DNSAddress) and len(record.address) == 4
+            if isinstance(record, DNSAddress)
         } - self._addresses
-        return max(self._addresses) > max(others) if others else None
+        if not others:
+            return None
+        # IPv6 comes after IPv4
+        own_address = max(self._addresses, key=_address_order)
+        return own_address == max(own_address, *others, key=_address_order)
 
     def _keeps_service_name(self, zeroconf: AsyncZeroconf) -> bool | None:
         """Compare the hostnames of all devices with this service name, like the addresses."""
@@ -152,10 +173,10 @@ class Announcement:
         """Find a free hostname, starting with this number. Return the number that is free."""
         while True:
             self.hostname = _numbered(self._wanted_hostname, number)
-            resolver = AddressResolverIPv4(f"{self.hostname}.local.")
+            resolver = AddressResolver(f"{self.hostname}.local.")
             await resolver.async_request(zeroconf.zeroconf, _LOOKUP_TIMEOUT_MS)
             # The operating system may already announce the hostname of this computer
-            if self._addresses.issuperset(resolver.ip_addresses_by_version(IPVersion.V4Only)):
+            if self._addresses.issuperset(resolver.addresses_by_version(IPVersion.All)):
                 return number
             number += 1
 
@@ -188,8 +209,12 @@ class Announcement:
             port=service.port,
             properties=dict(service.entries),
             server=f"{self.hostname}.local.",
-            addresses=[address.packed for address in self._addresses],
+            addresses=list(self._addresses),
         )
+
+
+def _address_order(address: bytes) -> tuple[int, bytes]:
+    return len(address), address
 
 
 def _numbered(name: str, number: int) -> str:
