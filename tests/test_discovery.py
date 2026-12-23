@@ -212,16 +212,18 @@ def test_network_protocol_follows_the_addresses(monkeypatch, addresses, version)
     assert error.value.args == (InterfaceChoice.All, version)
 
 
-def has_ipv6():
+def has_ipv6_multicast():
+    """Linux usually has no route for this inside of the computer, but Windows has."""
     try:
         with socket.socket(socket.AF_INET6, socket.SOCK_DGRAM) as sock:
             sock.bind(("::1", 0))
+            sock.sendto(b"", ("ff02::fb", 5353))
     except OSError:
         return False
     return True
 
 
-@pytest.mark.skipif(not has_ipv6(), reason="This computer has no IPv6")
+@pytest.mark.skipif(not has_ipv6_multicast(), reason="No IPv6 multicast inside this computer")
 def test_network_without_ipv4():
     async def scenario():
         device = Announcement("LXI test M", "lxi-test-m", ["2001:db8::1"], SERVICES, ["::1"])
