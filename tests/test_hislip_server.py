@@ -343,7 +343,8 @@ def test_two_messages_in_one(instrument):
     asyncio.run(main())
 
 
-def test_device_clear(instrument):
+@pytest.mark.parametrize("mode", [0, 1])
+def test_device_clear(instrument, mode):
     calls = record(instrument, "ON")
 
     async def main():
@@ -357,14 +358,92 @@ def test_device_clear(instrument):
             response = await client.asynchronous.ask(MessageType.ASYNC_DEVICE_CLEAR)
             assert response == Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE)
             client.write(b"ON")
-            client.sync.send(MessageType.DEVICE_CLEAR_COMPLETE, 1)
+            client.sync.send(MessageType.DEVICE_CLEAR_COMPLETE, mode)
             release.set()
-            assert await client.sync.receive() == Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE)
+            response = await client.sync.receive()
+            assert response == Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE, mode)
             client.next_id = FIRST_ID
             assert await client.query(b"*ESE?;:SYST:ERR?") == b'5;0,"No error"\n'
 
     asyncio.run(main())
     assert calls == []
+
+
+async def clear(client, mode, previous_mode):
+    """Clear the device and choose the mode, 1 for overlapped and 0 for synchronized."""
+    response = await client.asynchronous.ask(MessageType.ASYNC_DEVICE_CLEAR)
+    assert response == Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE, previous_mode)
+    response = await client.sync.ask(MessageType.DEVICE_CLEAR_COMPLETE, mode)
+    assert response == Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE, mode)
+    client.next_id = FIRST_ID
+
+
+def test_overlapped_mode_keeps_all_answers(instrument):
+    # As in the LXI Test Procedures
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            await clear(client, 1, 0)
+            client.write(b"*CLS")
+            client.write(b"*IDN?")
+            client.write(b"*OPC?\n*ESE?\n")
+            client.write(b"SYST:ERR?")
+            answers = [await client.sync.receive() for _ in range(4)]
+            assert [answer.payload for answer in answers] == [
+                IDENTITY,
+                b"1\n",
+                b"0\n",
+                b'0,"No error"\n',
+            ]
+            # The numbers count the answers, not the messages of the client
+            assert [answer.parameter for answer in answers] == [FIRST_ID + 2 * i for i in range(4)]
+            # Back in the synchronized mode, only the last answer counts
+            await clear(client, 0, 1)
+            client.write(b"*IDN?\n*OPC?\n")
+            assert (await client.sync.receive()).payload == b"1\n"
+
+    asyncio.run(main())
+
+
+def test_status_in_overlapped_mode(instrument):
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            await clear(client, 1, 0)
+            assert await client.status(FIRST_ID - 2) == 0
+            client.write(b"*CLS;*SRE 16")
+            client.write(b"*IDN?")
+            request = Message(MessageType.ASYNC_SERVICE_REQUEST, 16 + 64)
+            assert await client.asynchronous.receive() == request
+            assert await client.status(FIRST_ID - 2) == 16 + 64
+            # The client has not told that it has read the first answer, but the second one is new
+            client.write(b"*OPC?")
+            assert await client.asynchronous.receive() == request
+            assert await client.status(FIRST_ID) == 16 + 64
+            assert await client.status(FIRST_ID + 2) == 0
+            assert (await client.sync.receive()).payload == IDENTITY
+            assert (await client.sync.receive()).payload == b"1\n"
+            client.write(b"*STB?")
+            assert (await client.sync.receive()).payload == b"0\n"
+
+    asyncio.run(main())
+
+
+def test_long_answer_in_overlapped_mode(instrument):
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            await client.asynchronous.ask(
+                MessageType.ASYNC_MAXIMUM_MESSAGE_SIZE, payload=(16 + 10).to_bytes(8, "big")
+            )
+            await clear(client, 1, 0)
+            client.write(b"*IDN?")
+            client.write(b"*OPC?")
+            answers = [await client.sync.receive() for _ in range(4)]
+            assert b"".join(answer.payload for answer in answers) == IDENTITY + b"1\n"
+            assert [answer.parameter for answer in answers] == [FIRST_ID + 2 * i for i in range(4)]
+
+    asyncio.run(main())
 
 
 def test_trigger(instrument):

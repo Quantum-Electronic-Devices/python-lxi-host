@@ -1,4 +1,4 @@
-"""A HiSLIP server (IVI-6.1). So far it has the synchronized mode, without encryption and login."""
+"""A HiSLIP server (IVI-6.1). So far without encryption and login."""
 
 import asyncio
 import logging
@@ -28,6 +28,8 @@ _HEADER_SIZE = 16
 _MAX_ASYNC_PAYLOAD = 1024
 _MAX_QUEUED_MESSAGES = 16
 _MAX_REMOTE_LOCAL_CODE = 6
+# The control code for the overlapped mode in the messages of a device clear
+_OVERLAPPED = 1
 # The control codes of AsyncLock
 _RELEASE = 0
 _REQUEST = 1
@@ -162,6 +164,12 @@ class _Client:
         self._last_id: int | None = None
         self._is_closed = False
 
+        # In the synchronized mode, a client reads each answer before it sends the next message. In
+        # the overlapped mode, it can send several and read the answers later. The client chooses
+        # the mode with a device clear.
+        self._is_overlapped = False
+        self._next_answer_id = _FIRST_ID
+
         # The lock request that waits for its answer
         self._lock_task: asyncio.Task[None] | None = None
         self._lock_request: Message | None = None
@@ -232,13 +240,16 @@ class _Client:
                 if self._is_clearing:
                     return
                 self._last_id = message.parameter
-                if self._status.message_available and not message.control_code & 1:
-                    # The client did not wait for the answer, and drops it by itself
-                    self._session.errors.push(ScpiError(-410))
-                self._status.message_available = False
+                if not self._is_overlapped:
+                    if self._status.message_available and not message.control_code & 1:
+                        # The client did not wait for the answer, and drops it by itself
+                        self._session.errors.push(ScpiError(-410))
+                    self._status.message_available = False
             case MessageType.DEVICE_CLEAR_COMPLETE:
                 self._is_clearing = False
                 self._last_id = None
+                self._is_overlapped = bool(message.control_code & _OVERLAPPED)
+                self._next_answer_id = _FIRST_ID
             case _:
                 _handle_other(message)
                 return
@@ -253,8 +264,8 @@ class _Client:
                 program.clear()
                 is_too_long = False
                 self._completed_id = None
-                # The client proposes a mode. There is only the synchronized one, which is 0.
-                await self._send(self._writer, Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE))
+                mode = message.control_code & _OVERLAPPED
+                await self._send(self._writer, Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE, mode))
                 continue
             if not await self._may_run(entry):
                 continue
@@ -316,6 +327,9 @@ class _Client:
             answer = await self._session.execute(line)
             if self._clears != clears:
                 return
+            if self._is_overlapped and answer is not None:
+                await self._send_answer(answer, message_id)
+                answer = None
         if answer is None:
             return
         if not self._queue.empty():
@@ -331,15 +345,20 @@ class _Client:
                     self._async_writer, Message(MessageType.ASYNC_INTERRUPTED, 0, next_id)
                 )
                 return
-        await self._send_answer(answer.encode("ascii", "replace") + b"\n", message_id)
+        await self._send_answer(answer, message_id)
 
-    async def _send_answer(self, answer: bytes, message_id: int) -> None:
+    async def _send_answer(self, text: str, message_id: int) -> None:
+        answer = text.encode("ascii", "replace") + b"\n"
         clears = self._clears
         self._status.message_available = True
         while self._clears == clears:
             part = answer[: self._max_answer_payload]
             answer = answer[self._max_answer_payload :]
             message_type = MessageType.DATA if answer else MessageType.DATA_END
+            if self._is_overlapped:
+                # The answers have numbers of their own
+                message_id = self._next_answer_id
+                self._next_answer_id = (message_id + 2) & 0xFFFFFFFF
             await self._send(self._writer, Message(message_type, 0, message_id, part))
             if not answer:
                 return
@@ -396,12 +415,17 @@ class _Client:
                     payload=self._max_message_length.to_bytes(8, "big"),
                 )
             case MessageType.ASYNC_STATUS_QUERY:
-                if message.control_code & 1 or message.parameter != self._last_id:
+                if self._is_overlapped:
+                    # The client names the last part of an answer that it has read
+                    is_available = (message.parameter + 2) & 0xFFFFFFFF != self._next_answer_id
+                    if not is_available:
+                        self._status.message_available = False
+                elif message.control_code & 1 or message.parameter != self._last_id:
                     # The client has read the answer, or does not know yet that there is one
                     is_available = False
                 else:
                     is_available = self._status.message_available
-                if message.control_code & 1:
+                if message.control_code & 1 and not self._is_overlapped:
                     self._status.message_available = False
                 return Message(MessageType.ASYNC_STATUS_RESPONSE, self._status.poll(is_available))
             case MessageType.ASYNC_DEVICE_CLEAR:
@@ -411,7 +435,7 @@ class _Client:
                 self._end_lock_request()
                 self._lock.signal.notify()
                 self._status.message_available = False
-                return Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE)
+                return Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE, int(self._is_overlapped))
             case MessageType.ASYNC_LOCK:
                 self._start_lock_request(message)
                 return None
