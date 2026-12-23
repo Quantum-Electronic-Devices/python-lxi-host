@@ -5,7 +5,7 @@ import re
 from collections.abc import Awaitable, Callable
 from dataclasses import astuple, dataclass
 from itertools import product
-from typing import Any
+from typing import Any, override
 
 from .errors import ErrorQueue, ScpiError
 from .parameters import ArbitraryText, Parameter, split_mnemonic
@@ -35,6 +35,7 @@ class Identity:
         if len(str(self)) > _MAX_IDENTITY_LENGTH:
             raise ValueError(f"{self} is longer than {_MAX_IDENTITY_LENGTH} characters")
 
+    @override
     def __str__(self) -> str:
         return ",".join(astuple(self))
 

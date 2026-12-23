@@ -23,7 +23,8 @@ class StreamServer:
         """The port that the server listens on."""
         if self._server is None or not self._server.sockets:
             return self._port
-        return self._server.sockets[0].getsockname()[1]
+        port: int = self._server.sockets[0].getsockname()[1]
+        return port
 
     async def start(self) -> None:
         """Start to listen. Raises an OSError if the port is in use."""

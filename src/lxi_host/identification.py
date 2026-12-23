@@ -126,7 +126,8 @@ class Identification:
             for name, text in function.options:
                 _add(element, name, text)
         ElementTree.indent(root)
-        return ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+        document: bytes = ElementTree.tostring(root, encoding="utf-8", xml_declaration=True)
+        return document
 
 
 def read_schema() -> bytes:

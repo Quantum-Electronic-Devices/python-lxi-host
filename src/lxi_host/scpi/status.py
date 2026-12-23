@@ -282,7 +282,8 @@ def _add_condition_commands(
 
         @instrument.command(f"STATus:{name}:{mnemonic}?")
         async def mask(context: "Context") -> int:
-            return getattr(get(context), attribute)
+            value: int = getattr(get(context), attribute)
+            return value
 
     add_mask("ENABle", "enable")
     add_mask("PTRansition", "positive_transition")

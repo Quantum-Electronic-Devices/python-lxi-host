@@ -49,7 +49,7 @@ jobs:
       run: python -m pytest --verbose
 
   style:
-    name: Check the style
+    name: Check the style and the types
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -73,6 +73,8 @@ jobs:
       run: |
         ruff check
         ruff format --check
+    - name: Check the types
+      run: mypy
 
   build:
     name: Build distribution
