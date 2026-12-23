@@ -14,6 +14,7 @@ from lxi_host.scpi import (
     Session,
     Text,
 )
+from lxi_host.scpi.parser import parse
 
 
 @pytest.fixture
@@ -154,6 +155,23 @@ def test_booleans(text, value):
     assert Boolean().parse(text) is value
 
 
+@pytest.mark.parametrize(
+    ("parameter", "text", "error"),
+    [
+        (Boolean(), "YES", "Invalid character data"),
+        (Text(), "ON", "Data type error"),
+        (Text(), "'ON\"", "Invalid string data"),
+    ],
+)
+def test_wrong_words_and_strings(parameter, text, error):
+    with pytest.raises(ScpiError, match=error):
+        parameter.parse(text)
+
+
+def test_separators_inside_expressions():
+    assert next(parse("ROUT:CLOS (@1,(2,3)),4")).parameters == ["(@1,(2,3))", "4"]
+
+
 def test_choices():
     choice = Choice("FIXed", "SWEep")
     assert choice.parse("swe") == "SWEep"
@@ -224,6 +242,14 @@ def test_unexpected_exception_is_logged_and_hidden(instrument, caplog):
     assert answer == "Maker,Model 1,42,1.0"
     assert error == '-300,"Device-specific error;FAIL?"'
     assert "secret" in caplog.text
+
+
+def test_answer_of_a_wrong_type(instrument):
+    @instrument.command("VALue?")
+    async def handler(context):
+        return {}
+
+    assert error_number(run(instrument, "VAL?")) == -300
 
 
 def test_slow_command_does_not_block_other_clients(instrument):

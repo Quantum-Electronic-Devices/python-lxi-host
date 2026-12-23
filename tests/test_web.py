@@ -150,3 +150,8 @@ def test_lifespan():
 
     asyncio.run(WebApp(device)({"type": "lifespan"}, receive, send))
     assert sent == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
+
+
+def test_other_protocols_are_refused():
+    with pytest.raises(ValueError, match="websocket"):
+        asyncio.run(WebApp(device)({"type": "websocket"}, None, None))
