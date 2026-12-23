@@ -1,11 +1,13 @@
 import asyncio
 import sys
+from types import SimpleNamespace
 
+import ifaddr
 import pytest
 from zeroconf import InterfaceChoice, IPVersion
 from zeroconf.asyncio import AsyncServiceInfo, AsyncZeroconf
 
-from lxi_host.discovery import Announcement, Service, identity_entries
+from lxi_host.discovery import Announcement, Service, _LocalFilter, identity_entries
 
 # Everything stays inside this computer. Each device has its own loopback address, because answers
 # sent to a shared address reach only one of the devices.
@@ -227,3 +229,58 @@ def test_network_without_ipv4():
             await device.close()
 
     run(scenario())
+
+
+def use_subnets(monkeypatch, *subnets):
+    ips = [SimpleNamespace(ip=ip, network_prefix=prefix) for ip, prefix in subnets]
+    monkeypatch.setattr(ifaddr, "get_adapters", lambda: [SimpleNamespace(ips=ips)])
+
+
+@pytest.mark.parametrize("is_local", [True, False])
+def test_only_local_clients(monkeypatch, is_local):
+    if not is_local:
+        use_subnets(monkeypatch, ("192.0.2.1", 24))
+
+    async def scenario():
+        device = Announcement(
+            "LXI test L",
+            "lxi-test-l",
+            ["192.0.2.1"],
+            SERVICES,
+            ["127.0.0.2"],
+            only_local_clients=True,
+        )
+        await device.start()
+        try:
+            assert (await look_up("LXI test L", "_lxi._tcp") is not None) is is_local
+        finally:
+            await device.close()
+
+    run(scenario())
+
+
+def test_filter_for_local_clients(monkeypatch):
+    use_subnets(
+        monkeypatch, ("192.0.2.1", 24), (("2001:db8::1", 0, 0), 64), (("fe80::1", 0, 2), 64)
+    )
+    calls = []
+
+    class Protocol(asyncio.DatagramProtocol):
+        def datagram_received(self, data, addr):
+            calls.append(addr[0])
+
+        def error_received(self, exc):
+            calls.append(exc)
+
+        def connection_lost(self, exc):
+            calls.append(exc)
+
+    local = ["192.0.2.9", "::ffff:192.0.2.9", "2001:db8::9", "fe80::9%2"]
+    remote = ["198.51.100.1", "::ffff:198.51.100.1", "2001:db8:1::9"]
+    protocol = _LocalFilter(Protocol())
+    for address in local + remote:
+        protocol.datagram_received(b"", (address, 5353))
+    error = OSError()
+    protocol.error_received(error)
+    protocol.connection_lost(None)
+    assert calls == [*local, error, None]
