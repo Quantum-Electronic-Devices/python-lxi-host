@@ -64,10 +64,17 @@ program can run several servers, each with its own instrument and port.
 
 Python 3.11 or newer on Linux or Windows.
 
-    python -m pip install -e . --group lint --group test
+    python -m pip install --require-hashes --only-binary :all: -r requirements-dev.txt
+    python -m pip install --no-deps --no-build-isolation -e .
     ruff check
     ruff format --check
     pytest
+
+`requirements-dev.txt` pins every library, with hashes, for development and CI. A program that uses
+this package should pin its libraries in the same way. After a change of the dependencies in
+`pyproject.toml`, or to get newer versions, write the file again with [uv](https://docs.astral.sh/uv/):
+
+    uv pip compile pyproject.toml --group build --group lint --group test --universal --python-version 3.11 --generate-hashes --upgrade -o requirements-dev.txt
 
 ## Specifications
 
