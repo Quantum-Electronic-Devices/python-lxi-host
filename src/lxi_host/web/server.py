@@ -11,6 +11,7 @@ from typing import Any, override
 
 import uvicorn
 
+from .._tls import create_ssl_context
 from .app import Receive, Scope, Send, get_host
 
 DEFAULT_PORT = 443
@@ -109,10 +110,7 @@ class WebServer:
         await send({"type": "http.response.body"})
 
     def _create_ssl_context(self) -> ssl.SSLContext:
-        context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
-        # LXI Device Specification 1.6.2, chapter 9.1
-        context.minimum_version = ssl.TLSVersion.TLSv1_2
-        context.load_cert_chain(self._certificate, self._key)
+        context = create_ssl_context(self._certificate, self._key)
         context.set_alpn_protocols(["h2", "http/1.1"] if self._http2 else ["http/1.1"])
         return context
 

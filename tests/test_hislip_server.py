@@ -128,7 +128,7 @@ def test_queries(instrument):
     asyncio.run(main())
 
 
-@pytest.mark.parametrize(("offered", "agreed"), [(0x0100, 0x0100), (0x0200, 0x0101)])
+@pytest.mark.parametrize(("offered", "agreed"), [(0x0100, 0x0100), (0x0300, 0x0200)])
 def test_lower_version_is_used(instrument, offered, agreed):
     async def main():
         async with running(instrument) as server:

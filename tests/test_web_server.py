@@ -7,25 +7,10 @@ import ssl
 import h2.connection
 import h2.events
 import pytest
-import trustme
 
 from lxi_host.identification import Identification, NetworkInterface
 from lxi_host.web import WebApp
 from lxi_host.web.server import WebServer
-
-
-@pytest.fixture(scope="module")
-def authority():
-    return trustme.CA()
-
-
-@pytest.fixture(scope="module")
-def files(authority, tmp_path_factory):
-    folder = tmp_path_factory.mktemp("certificate")
-    certificate = authority.issue_cert("127.0.0.1")
-    certificate.cert_chain_pems[0].write_to_path(folder / "device.crt")
-    certificate.private_key_pem.write_to_path(folder / "device.key")
-    return folder / "device.crt", folder / "device.key"
 
 
 @pytest.fixture

@@ -127,6 +127,17 @@ server = HislipServer({"hislip0": instrument, "hislip1": other_instrument})
 await server.start()
 ```
 
+With a certificate, clients can encrypt the connection (HiSLIP 2.0). `require_encryption=True` keeps
+out all others:
+
+```python
+server = HislipServer(
+    {"hislip0": instrument}, certificate=Path("device.crt"), key=Path("device.key")
+)
+```
+
+There is no login yet, so `context.user` is `None` here too.
+
 A HiSLIP client can lock an instrument. This keeps out the other clients of the same server, but not
 those of a `TcpServer`.
 
