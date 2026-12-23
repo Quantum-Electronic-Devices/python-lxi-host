@@ -2,18 +2,11 @@
 
 [Full report](https://htmlpreview.github.io/?https://github.com/Quantum-Electronic-Devices/python-lxi-host/blob/python-coverage-comment-action-data/htmlcov/index.html)
 
-| Name                             |    Stmts |     Miss |   Branch |   BrPart |   Cover |   Missing |
-|--------------------------------- | -------: | -------: | -------: | -------: | ------: | --------: |
-| src/lxi\_host/\_server.py        |       47 |        1 |        8 |        1 |     96% |        25 |
-| src/lxi\_host/discovery.py       |       75 |        4 |       16 |        1 |     95% |91-93, 130 |
-| src/lxi\_host/hislip/lock.py     |       65 |        1 |       16 |        1 |     98% |        97 |
-| src/lxi\_host/hislip/server.py   |      352 |       19 |      132 |       11 |     93% |77, 94, 109, 207-208, 230-231, 255, 339, 354-\>exit, 391-393, 398, 407, 458, 462-\>exit, 468, 509, 511, 513 |
-| src/lxi\_host/scpi/parameters.py |      124 |        3 |       60 |        3 |     97% |147, 177, 208 |
-| src/lxi\_host/scpi/parser.py     |       53 |        1 |       32 |        1 |     98% |        42 |
-| src/lxi\_host/web/app.py         |       60 |        1 |       12 |        1 |     97% |        63 |
-| **TOTAL**                        | **1623** |   **30** |  **432** |   **19** | **98%** |           |
+| Name      |    Stmts |     Miss |   Branch |   BrPart |    Cover |   Missing |
+|---------- | -------: | -------: | -------: | -------: | -------: | --------: |
+| **TOTAL** | **1623** |    **0** |  **432** |    **0** | **100%** |           |
 
-13 files skipped due to complete coverage.
+20 files skipped due to complete coverage.
 
 
 ## Setup coverage badge
