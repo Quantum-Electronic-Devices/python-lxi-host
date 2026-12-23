@@ -42,7 +42,7 @@ jobs:
         python -m pip install --no-deps --no-build-isolation -e .
     - name: Run the tests with coverage
       run: python -m pytest --cov
-    # Everything stays on GitHub, no data is sent to another service
+    # The reports stay on GitHub. Only the badge in the comment is a picture from shields.io.
     - name: Comment on the coverage
       id: coverage_comment
       uses: py-cov-action/python-coverage-comment-action@281cb0dcb5b15d4773037d51873558fddc5a7df8 # v4.7
