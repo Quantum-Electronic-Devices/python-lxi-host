@@ -1,0 +1,172 @@
+"""The types of command parameters. Each turns the text of a parameter into a Python value."""
+
+import math
+import re
+from dataclasses import dataclass
+from decimal import Decimal
+from typing import Any, Protocol
+
+from .errors import ScpiError
+
+_NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?)\s*([A-Z%/]*)", re.ASCII)
+_STRING = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")
+_CHARACTER_DATA = re.compile(r"[A-Z]\w*", re.ASCII | re.IGNORECASE)
+_LIMIT = 9.9e37
+# M is milli, and MA is mega. For hertz and ohm, M is mega too (IEEE 488.2).
+_MULTIPLIERS = {
+    "EX": "1E18",
+    "PE": "1E15",
+    "T": "1E12",
+    "G": "1E9",
+    "MA": "1E6",
+    "K": "1E3",
+    "": "1",
+    "M": "1E-3",
+    "U": "1E-6",
+    "N": "1E-9",
+    "P": "1E-12",
+    "F": "1E-15",
+    "A": "1E-18",
+}
+
+
+class Parameter(Protocol):
+    """What the command needs to know about one of its parameters."""
+
+    optional: bool
+
+    def parse(self, text: str) -> Any:
+        """Return the value, or raise a ScpiError if the text is not valid."""
+
+
+def split_mnemonic(mnemonic: str) -> tuple[str, str]:
+    """Return the short and the long form of a word such as VOLTage, both in upper case."""
+    match = re.fullmatch(r"([A-Z]+)[a-z]*(\d*)", mnemonic, re.ASCII)
+    if not match:
+        raise ValueError(f"{mnemonic!r} must be in the form VOLTage")
+    return match[1] + match[2], mnemonic.upper()
+
+
+@dataclass(frozen=True)
+class Number:
+    """A decimal number, with an optional unit such as W. The value is in that unit.
+
+    The client can write MINimum, MAXimum and DEFault if the matching value is given here.
+    """
+
+    unit: str = ""
+    minimum: float | None = None
+    maximum: float | None = None
+    default: float | None = None
+    optional: bool = False
+
+    def parse(self, text: str) -> float:
+        text = text.upper()
+        match = _NUMBER.fullmatch(text)
+        if match:
+            # Decimal gives exactly 0.02 for 20 mW, and float would give 0.02 or its neighbour.
+            # The exponent is limited first, because Decimal can't scale the largest ones.
+            value = float(match[1])
+            if abs(value) <= _LIMIT:
+                value = float(Decimal(repr(value)) * self._multiplier(match[2]))
+        else:
+            value = self._named_value(text)
+        if (
+            not abs(value) <= _LIMIT
+            or (self.minimum is not None and value < self.minimum)
+            or (self.maximum is not None and value > self.maximum)
+        ):
+            raise ScpiError(-222, text)
+        return value
+
+    def _named_value(self, text: str) -> float:
+        names = {
+            "MINimum": self.minimum,
+            "MAXimum": self.maximum,
+            "DEFault": self.default,
+        }
+        for name, value in names.items():
+            if text in split_mnemonic(name) and value is not None:
+                return value
+        if text[0] in "\"'":
+            raise ScpiError(-158, text)
+        if _CHARACTER_DATA.fullmatch(text):
+            raise ScpiError(-148, text)
+        raise ScpiError(-120, text)
+
+    def _multiplier(self, suffix: str) -> Decimal:
+        if not suffix:
+            return Decimal(1)
+        if not self.unit:
+            raise ScpiError(-138, suffix)
+        unit = self.unit.upper()
+        prefix = suffix.removesuffix(unit)
+        if not suffix.endswith(unit) or prefix not in _MULTIPLIERS:
+            raise ScpiError(-131, suffix)
+        if prefix == "M" and unit in ("HZ", "OHM"):
+            prefix = "MA"
+        return Decimal(_MULTIPLIERS[prefix])
+
+
+@dataclass(frozen=True)
+class Boolean:
+    """ON, OFF or a number. Every number that does not round to 0 means ON."""
+
+    optional: bool = False
+
+    def parse(self, text: str) -> bool:
+        if text.upper() in ("ON", "OFF"):
+            return text.upper() == "ON"
+        if _CHARACTER_DATA.fullmatch(text):
+            raise ScpiError(-141, text)
+        return abs(Number().parse(text)) >= 0.5
+
+
+class Choice:
+    """One of several words, given in the form FIXed. The value is the word as given here."""
+
+    def __init__(self, *words: str, optional: bool = False) -> None:
+        self.optional = optional
+        self._words: dict[str, str] = {}
+        for word in words:
+            for form in set(split_mnemonic(word)):
+                if form in self._words:
+                    raise ValueError(f"{word} and {self._words[form]} are both written {form}")
+                self._words[form] = word
+
+    def parse(self, text: str) -> str:
+        if text.upper() not in self._words:
+            raise ScpiError(-141 if _CHARACTER_DATA.fullmatch(text) else -104, text)
+        return self._words[text.upper()]
+
+
+@dataclass(frozen=True)
+class Text:
+    """A string in single or double quotes."""
+
+    optional: bool = False
+
+    def parse(self, text: str) -> str:
+        if not _STRING.fullmatch(text):
+            raise ScpiError(-151 if text[0] in "\"'" else -104, text)
+        quote = text[0]
+        return text[1:-1].replace(quote * 2, quote)
+
+
+def format_value(value: Any) -> str:
+    """Format what a query returned. A str is sent as it is, so quote it first if necessary."""
+    if isinstance(value, str):
+        return value
+    if isinstance(value, bool):
+        return str(int(value))
+    if isinstance(value, int):
+        return str(value)
+    if isinstance(value, float):
+        if math.isnan(value):
+            return "9.91E37"
+        if math.isinf(value):
+            return "9.9E37" if value > 0 else "-9.9E37"
+        return repr(value).upper()
+    if isinstance(value, (list, tuple)):
+        return ",".join(format_value(item) for item in value)
+    raise TypeError(f"A query can't return {type(value).__name__}")

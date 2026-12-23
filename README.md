@@ -16,6 +16,32 @@ has been tested for LXI conformance.
 - The LXI API, and the settings of the LXI Security extended function
 - VXI-11, for older clients
 
+## SCPI commands
+
+```python
+from lxi_host.scpi import Identity, Instrument, Number, ScpiError, Session
+
+laser = Instrument(Identity("Maker", "Laser", serial_number="42", firmware="1.0"))
+
+
+@laser.command("SOURce:POWer", Number("W", minimum=0, maximum=5))
+async def set_power(context, power):
+    if context.user is None:
+        raise ScpiError(-203, "log in first")
+    await hardware.set_power(power)
+
+
+@laser.command("MEASure:POWer?")
+async def measure_power(context):
+    return await hardware.measure_power()
+
+
+answer = await Session(laser, user="alice").execute("SOUR:POW 20 mW;:MEAS:POW?")
+```
+
+Each client has its own `Session`, and with it its own error queue. Commands of different clients
+run at the same time.
+
 ## Development
 
 Python 3.11 or newer on Linux or Windows.
