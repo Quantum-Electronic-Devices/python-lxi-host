@@ -4,6 +4,7 @@ from .errors import ErrorQueue, ScpiError
 from .instrument import Context, Identity, Instrument
 from .parameters import ArbitraryText, Boolean, Choice, Number, Text
 from .session import Session
+from .tcp import TcpServer
 
 __all__ = [
     "ArbitraryText",
@@ -16,5 +17,6 @@ __all__ = [
     "Number",
     "ScpiError",
     "Session",
+    "TcpServer",
     "Text",
 ]

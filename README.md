@@ -42,6 +42,20 @@ answer = await Session(laser, user="alice").execute("SOUR:POW 20 mW;:MEAS:POW?")
 Each client has its own `Session`, and with it its own error queue. Commands of different clients
 run at the same time.
 
+`TcpServer` makes the instrument reachable over the network:
+
+```python
+from lxi_host.scpi import TcpServer
+
+server = TcpServer(laser, port=5025)
+await server.start()
+...
+await server.close()
+```
+
+A message ends with a newline. A raw TCP connection has no login, so `context.user` is `None`. A
+program can run several servers, each with its own instrument and port.
+
 ## Development
 
 Python 3.11 or newer on Linux or Windows.
