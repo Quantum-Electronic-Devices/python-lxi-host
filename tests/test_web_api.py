@@ -1,0 +1,278 @@
+import base64
+from dataclasses import replace
+
+import pytest
+from test_web import device, request
+
+from lxi_host.configuration import (
+    HTTP,
+    HTTPS,
+    SCPITLS,
+    VXI11,
+    ClientAuthentication,
+    ClientCredential,
+    CommonConfiguration,
+    DeviceSpecificConfiguration,
+    DocumentError,
+    HiSLIP,
+    Interface,
+    IPv4,
+    IPv4Addresses,
+    IPv6,
+    IPv6Address,
+    IPv6Addresses,
+    Network,
+    Password,
+    SCPIRaw,
+    Telnet,
+    read_schema,
+)
+from lxi_host.web import WebApp
+
+COMMON = "/lxi/api/common-configuration"
+DEVICE = "/lxi/api/device-specific-configuration"
+LOGIN = (b"authorization", b"Basic " + base64.b64encode("alice:säcret".encode()))
+KEY = (b"x-api-key", b"key")
+
+INTERFACE = Interface(
+    lxi_conformant="1.6",
+    unsecure_mode=True,
+    network=Network(IPv4()),
+    https=(HTTPS(),),
+    scpi_raw=(SCPIRaw(capability=2),),
+)
+USERS = ClientAuthentication(
+    4096, credentials=(ClientCredential("alice", "säcret", True, (Password("ClearText", "x"),)),)
+)
+CONFIGURATION = CommonConfiguration(True, interfaces=(INTERFACE,), client_authentication=USERS)
+ADDRESSES = DeviceSpecificConfiguration(
+    ipv4=IPv4Addresses("192.0.2.2", "255.255.255.0", "192.0.2.1", "192.0.2.3"),
+    ipv6=IPv6Addresses((IPv6Address("2001:db8::2/64", "fe80::1", "2001:db8::1"),)),
+)
+
+
+class Settings:
+    def __init__(self, common=CONFIGURATION):
+        self.common = common
+        self.device_specific = ADDRESSES
+        self.applied = []
+
+    async def check_password(self, user, password):
+        return (user, password) == ("alice", "säcret")
+
+    async def check_key(self, key):
+        return key == "key"
+
+    async def read_common(self):
+        return self.common
+
+    async def apply_common(self, configuration):
+        if configuration.interfaces[0].name == "broken":
+            raise DocumentError("This does not work")
+        self.applied.append(configuration)
+
+    async def read_device_specific(self):
+        return self.device_specific
+
+    async def apply_device_specific(self, configuration):
+        self.applied.append(configuration)
+
+
+@pytest.fixture
+def delays(monkeypatch):
+    delays = []
+
+    async def sleep(seconds):
+        delays.append(seconds)
+
+    monkeypatch.setattr("lxi_host.web.authentication.asyncio.sleep", sleep)
+    return delays
+
+
+def get(path, *headers, settings=None, **options):
+    app = WebApp(device, settings=settings or Settings())
+    return request(app, path, headers=headers, **options)
+
+
+def put(path, document, settings=None, **options):
+    """Return the status, the text of the problem and what was applied."""
+    settings = settings or Settings()
+    body = document if isinstance(document, bytes) else document.to_xml()
+    messages = [{"type": "http.request", "body": body}]
+    status, _, answer = get(path, LOGIN, settings=settings, method="PUT", messages=messages)
+    return status, answer.decode(), settings.applied
+
+
+@pytest.mark.parametrize("scheme", ["http", "https"])
+def test_everyone_can_read(scheme):
+    status, headers, body = get("/lxi/common-configuration", scheme=scheme)
+    assert (status, headers["content-type"]) == (200, "application/xml")
+    # But not the users
+    assert CommonConfiguration.from_xml(body) == replace(CONFIGURATION, client_authentication=None)
+    _, _, body = get("/lxi/device-specific-configuration", scheme=scheme)
+    assert DeviceSpecificConfiguration.from_xml(body) == ADDRESSES
+
+
+@pytest.mark.parametrize("login", [LOGIN, KEY])
+def test_authorized_client_sees_the_users(login):
+    status, _, body = get(COMMON, login)
+    assert status == 200
+    users = replace(USERS, credentials=(ClientCredential("alice"),))
+    assert CommonConfiguration.from_xml(body) == replace(CONFIGURATION, client_authentication=users)
+    _, _, body = get(DEVICE, login)
+    assert DeviceSpecificConfiguration.from_xml(body) == ADDRESSES
+
+
+def test_configuration_without_users():
+    configuration = replace(CONFIGURATION, client_authentication=None)
+    _, _, body = get(COMMON, LOGIN, settings=Settings(configuration))
+    assert CommonConfiguration.from_xml(body) == configuration
+
+
+@pytest.mark.parametrize(
+    ("headers", "expected_delays"),
+    [
+        ([], []),
+        ([(b"authorization", b"Basic " + base64.b64encode(b"alice:wrong"))], [1]),
+        ([(b"authorization", b"Basic " + base64.b64encode(b"alice:"))], []),
+        ([(b"authorization", b"Bearer abc")], []),
+        ([(b"x-api-key", b"wrong")], [1]),
+    ],
+)
+def test_no_access(delays, headers, expected_delays):
+    status, answer, _ = get(COMMON, *headers)
+    assert status == 401
+    assert answer["www-authenticate"] == 'Basic realm="LXI-API", charset="UTF-8"'
+    assert delays == expected_delays
+
+
+def test_access_needs_encryption():
+    assert get(COMMON, LOGIN, scheme="http")[0] == 403
+
+
+def test_methods():
+    status, headers, _ = get(COMMON, LOGIN, method="POST")
+    assert (status, headers["allow"]) == (405, "GET, HEAD, PUT")
+    for path in ("/lxi/common-configuration", CommonConfiguration.schema_path()):
+        status, headers, _ = get(path, LOGIN, method="PUT")
+        assert (status, headers["allow"]) == (405, "GET, HEAD")
+    assert get(COMMON, LOGIN, method="HEAD")[2] == b""
+
+
+@pytest.mark.parametrize("document", [CommonConfiguration, DeviceSpecificConfiguration])
+def test_schemas(document):
+    status, headers, body = get(document.schema_path())
+    assert (status, headers["content-type"], body) == (200, "text/xml", read_schema(document))
+
+
+def test_no_api_without_settings():
+    assert request(WebApp(device), COMMON, headers=[LOGIN])[0] == 404
+
+
+def test_what_was_read_can_be_sent_back():
+    _, _, body = get(COMMON, LOGIN)
+    status, answer, applied = put(COMMON, body)
+    assert (status, answer) == (200, "")
+    assert applied == [CommonConfiguration.from_xml(body)]
+
+
+def test_values_of_the_device_are_kept():
+    wanted = CommonConfiguration(
+        False,
+        interfaces=(
+            Interface(
+                lxi_conformant="9.9", unsecure_mode=False, scpi_raw=(SCPIRaw(), SCPIRaw(port=5026))
+            ),
+        ),
+    )
+    _, _, [applied] = put(COMMON, wanted)
+    [interface] = applied.interfaces
+    assert applied.hsm_present is True
+    assert (interface.lxi_conformant, interface.unsecure_mode) == ("1.6", True)
+    assert interface.scpi_raw == (SCPIRaw(capability=2), SCPIRaw(port=5026, capability=2))
+
+
+MISSING = [
+    ("http", (HTTP(),), (HTTP("disable"),)),
+    ("telnet", (Telnet(),), (Telnet(False),)),
+    ("scpi_tls", (SCPITLS(5026),), (SCPITLS(5026, False),)),
+    ("hislip", HiSLIP(), HiSLIP(False)),
+    ("vxi11", VXI11(), VXI11(False)),
+    ("network", Network(IPv4(), IPv6()), Network(IPv4(), IPv6(False))),
+]
+
+
+@pytest.mark.parametrize(("name", "enabled", "disabled"), MISSING)
+def test_what_the_device_does_not_have(name, enabled, disabled):
+    def wanted(value, strict):
+        return CommonConfiguration(True, strict, (replace(INTERFACE, **{name: value}),))
+
+    # Without strict, the device ignores it. Something that is turned off is never a problem.
+    for value, strict in ((enabled, None), (disabled, None), (disabled, True)):
+        status, _, applied = put(COMMON, wanted(value, strict))
+        assert (status, applied) == (200, [wanted(getattr(INTERFACE, name), strict)])
+    status, answer, applied = put(COMMON, wanted(enabled, True))
+    assert (status, applied) == (400, [])
+    assert "The device has no " in answer
+
+
+def test_what_the_device_has():
+    interface = replace(
+        INTERFACE, http=(HTTP(),), hislip=HiSLIP(), vxi11=VXI11(), network=Network(IPv4(), IPv6())
+    )
+    configuration = CommonConfiguration(True, True, (interface,))
+    status, _, applied = put(COMMON, configuration, Settings(configuration))
+    assert (status, applied) == (200, [configuration])
+
+
+def test_device_without_network_details():
+    interface = Interface("broken")
+    configuration = CommonConfiguration(True, None, (interface,))
+    settings = Settings(configuration)
+    status, answer, applied = put(COMMON, configuration, settings)
+    assert (status, applied) == (400, [])
+    assert "This does not work" in answer
+
+
+@pytest.mark.parametrize(
+    ("document", "message"),
+    [
+        (b"nonsense", "not a valid XML document"),
+        (b" " * ((1 << 20) + 1), "too long"),
+        (
+            CommonConfiguration(True, interfaces=(Interface("other"),)),
+            "There is no interface other",
+        ),
+    ],
+)
+def test_refused_common_configuration(document, message):
+    status, answer, applied = put(COMMON, document)
+    assert (status, applied) == (400, [])
+    assert message in answer
+
+
+def test_change_addresses():
+    status, _, applied = put(DEVICE, ADDRESSES)
+    assert (status, applied) == (200, [ADDRESSES])
+    # The device finds out the other addresses itself
+    other = IPv6Address("fe80::2")
+    ipv6 = replace(ADDRESSES.ipv6, link_local=other, global_=(other,))
+    assert put(DEVICE, replace(ADDRESSES, ipv6=ipv6))[2] == [ADDRESSES]
+    empty = DeviceSpecificConfiguration(ipv4=IPv4Addresses())
+    assert put(DEVICE, empty)[2] == [empty]
+
+
+@pytest.mark.parametrize(
+    "configuration",
+    [
+        DeviceSpecificConfiguration(ipv4=IPv4Addresses("192.0.2")),
+        DeviceSpecificConfiguration(ipv4=IPv4Addresses(gateway="fe80::1")),
+        DeviceSpecificConfiguration(ipv4=IPv4Addresses("192.0.2.1", "255.0.255.0")),
+        DeviceSpecificConfiguration(ipv6=IPv6Addresses((IPv6Address("192.0.2.1"),))),
+        DeviceSpecificConfiguration(ipv6=IPv6Addresses((IPv6Address("::1", dns="dns"),))),
+    ],
+)
+def test_refused_addresses(configuration):
+    status, answer, applied = put(DEVICE, configuration)
+    assert (status, applied) == (400, [])
+    assert "is not a valid address" in answer

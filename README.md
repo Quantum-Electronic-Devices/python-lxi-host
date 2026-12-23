@@ -109,6 +109,16 @@ app = WebApp(identify, network=Network(), check_password=check_password)
 `check_password` is a coroutine function that gets the user name and the password, and returns `True`
 if they are right. The page is at `/network` and needs HTTPS.
 
+Other programs can read and change the settings with the LXI API, if the program provides them with
+the methods of `lxi_host.web.DeviceSettings`:
+
+```python
+app = WebApp(identify, settings=Settings())
+```
+
+The settings are documents from `lxi_host.configuration`. Everyone can read them, without the users.
+Changes need HTTPS, and a password or key.
+
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
 is not part of this library.
 
