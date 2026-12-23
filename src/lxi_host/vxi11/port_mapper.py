@@ -5,32 +5,24 @@ computers of the network at once.
 """
 
 import asyncio
-import logging
 from collections.abc import Mapping
 from enum import IntEnum
 from typing import override
 
-from .._server import StreamServer
 from .rpc import (
     AcceptStatus,
     Arguments,
     Call,
     MalformedError,
     RpcError,
+    RpcServer,
     pack_opaque,
-    pack_record,
     pack_unsigned,
-    read_record,
 )
 
 DEFAULT_PORT = 111
 
-_PROGRAM = 100000
-_VERSION = 2
 _TCP = 6
-_MAX_CALL_LENGTH = 1024
-
-_logger = logging.getLogger(__name__)
 
 
 class _Procedure(IntEnum):
@@ -40,8 +32,11 @@ class _Procedure(IntEnum):
     CALL = 5
 
 
-class PortMapper(StreamServer):
+class PortMapper(RpcServer):
     """Answers over TCP and UDP. Clients can't register programs of their own."""
+
+    program = 100000
+    version = 2
 
     def __init__(
         self,
@@ -80,33 +75,17 @@ class PortMapper(StreamServer):
             self._transport = None
         await super().close()
 
-    @override
-    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        try:
-            while (record := await read_record(reader, _MAX_CALL_LENGTH)) is not None:
-                writer.write(pack_record(self.answer(record)))
-                await writer.drain()
-        except MalformedError as error:
-            _logger.info("Closed the connection of a client: %s", error)
-
-    def answer(self, message: bytes) -> bytes:
-        call = Call.from_bytes(message)
-        try:
-            call.check(_PROGRAM, _VERSION)
-            return call.reply(self._run(call.procedure, call.arguments))
-        except RpcError as error:
-            return call.reply(error.details, error.status)
-
     def answer_datagram(self, message: bytes) -> bytes:
         """Raises an RpcError if the call can't be carried out."""
         call = Call.from_bytes(message)
-        call.check(_PROGRAM, _VERSION)
+        call.check(self.program, self.version)
         if call.procedure == _Procedure.DUMP:
             # The sender of a datagram can be forged, so never answer with much more than was sent
             raise RpcError(AcceptStatus.PROCEDURE_UNAVAILABLE)
-        return call.reply(self._run(call.procedure, call.arguments))
+        return call.reply(self.run(call.procedure, call.arguments))
 
-    def _run(self, procedure: int, arguments: Arguments) -> bytes:
+    @override
+    def run(self, procedure: int, arguments: Arguments) -> bytes:
         match procedure:
             case _Procedure.NULL:
                 return b""

@@ -1,9 +1,12 @@
 """ONC remote procedure calls (RFC 5531) and their data format XDR (RFC 4506)."""
 
 import asyncio
+import logging
 import struct
 from enum import IntEnum
-from typing import NamedTuple
+from typing import ClassVar, NamedTuple, override
+
+from .._server import StreamServer
 
 _CALL = 0
 _REPLY = 1
@@ -11,6 +14,9 @@ _RPC_VERSION = 2
 _ACCEPTED = 0
 _NO_AUTHENTICATION = 0
 _LAST_FRAGMENT = 1 << 31
+_MAX_CALL_LENGTH = 1024
+
+_logger = logging.getLogger(__name__)
 
 
 class AcceptStatus(IntEnum):
@@ -133,3 +139,29 @@ async def read_record(reader: asyncio.StreamReader, max_length: int) -> bytes | 
 
 def pack_record(message: bytes) -> bytes:
     return pack_unsigned(len(message) | _LAST_FRAGMENT) + message
+
+
+class RpcServer(StreamServer):
+    """Offers one program over TCP. A subclass answers its short calls in run()."""
+
+    program: ClassVar[int]
+    version: ClassVar[int]
+
+    @override
+    async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            while (record := await read_record(reader, _MAX_CALL_LENGTH)) is not None:
+                call = Call.from_bytes(record)
+                try:
+                    call.check(self.program, self.version)
+                    reply = call.reply(self.run(call.procedure, call.arguments))
+                except RpcError as error:
+                    reply = call.reply(error.details, error.status)
+                writer.write(pack_record(reply))
+                await writer.drain()
+        except MalformedError as error:
+            _logger.info("Closed the connection of a client: %s", error)
+
+    def run(self, procedure: int, arguments: Arguments) -> bytes:
+        """Return the result, or raise an RpcError."""
+        raise NotImplementedError
