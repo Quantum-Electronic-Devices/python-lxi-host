@@ -1,9 +1,11 @@
 """SCPI over a raw TCP connection: each line is a message, and each answer is a line."""
 
 import asyncio
+from pathlib import Path
 from typing import override
 
 from .._server import StreamServer
+from .._tls import ReplaceableContext, create_ssl_context
 from .errors import ScpiError
 from .instrument import Instrument
 from .session import Session
@@ -25,10 +27,38 @@ class TcpServer(StreamServer):
         port: int = DEFAULT_PORT,
         *,
         max_message_length: int = 65536,
+        certificate: Path | None = None,
+        key: Path | None = None,
     ) -> None:
-        """Without a host, the server listens on all interfaces. Port 0 picks a free port."""
+        """Without a host, the server listens on all interfaces. Port 0 picks a free port.
+
+        With a certificate and its private key, which are PEM files, all connections are encrypted
+        with TLS. Clients that don't use it can't connect.
+        """
         super().__init__(host, port, buffer_size=max_message_length)
+        if (certificate is None) != (key is None):
+            raise ValueError("The certificate and its key belong together")
         self._instrument = instrument
+        self._certificate = certificate
+        self._key = key
+        self._tls: ReplaceableContext | None = None
+
+    @override
+    async def start(self) -> None:
+        """Start to listen. Raises an OSError if the port is in use or a file can't be read."""
+        if self._certificate is not None and self._key is not None:
+            self._tls = ReplaceableContext(create_ssl_context(self._certificate, self._key))
+            self._listening_context = self._tls.listening
+        await super().start()
+
+    def reload_certificate(self) -> None:
+        """Read the two files again, and use them for new connections.
+
+        Raises an OSError if this is not possible. Then the server keeps the old certificate.
+        """
+        if self._tls is None or self._certificate is None or self._key is None:
+            raise RuntimeError("The server was not started with a certificate")
+        self._tls.replace(create_ssl_context(self._certificate, self._key))
 
     @override
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

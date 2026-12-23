@@ -3,8 +3,12 @@
 import asyncio
 import logging
 import socket
+import ssl
 
 _logger = logging.getLogger(__name__)
+
+# close() has to wait for clients that have not finished the TLS handshake
+_HANDSHAKE_TIMEOUT = 5
 
 
 class StreamServer:
@@ -16,6 +20,8 @@ class StreamServer:
         self._port = port
         self._buffer_size = buffer_size
         self._server: asyncio.Server | None = None
+        self._listening_context: ssl.SSLContext | None = None
+        """If a subclass sets this, all connections are encrypted from the start."""
         self._connections: set[asyncio.Task[None]] = set()
 
     @property
@@ -31,7 +37,12 @@ class StreamServer:
         if self._server is not None:
             raise RuntimeError("The server is already running")
         self._server = await asyncio.start_server(
-            self._accept, self._host, self._port, limit=self._buffer_size
+            self._accept,
+            self._host,
+            self._port,
+            limit=self._buffer_size,
+            ssl=self._listening_context,
+            ssl_handshake_timeout=None if self._listening_context is None else _HANDSHAKE_TIMEOUT,
         )
 
     async def close(self) -> None:
@@ -50,6 +61,10 @@ class StreamServer:
         raise NotImplementedError
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if self._server is None or not self._server.is_serving():
+            # The TLS handshake ended after close() had cancelled the other connections
+            writer.transport.abort()
+            return
         # Not a coroutine function, so that close() knows every connection from the start
         connection = asyncio.create_task(self._serve(reader, writer))
         self._connections.add(connection)
