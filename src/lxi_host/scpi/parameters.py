@@ -7,12 +7,25 @@ from decimal import Decimal
 from typing import Any, Protocol
 
 from .errors import ScpiError
+from .parser import MAX_MNEMONIC_LENGTH
 
-_NUMBER = re.compile(r"([+-]?(?:\d+\.?\d*|\.\d+)(?:E[+-]?\d+)?)\s*([A-Z%/]*)", re.ASCII)
+_NUMBER = re.compile(
+    r"""
+    (?P<sign>[+-]?)
+    (?P<mantissa>\d+\.?\d*|\.\d+)
+    (?:[\x00-\x20]*E[\x00-\x20]*(?P<exponent>[+-]?\d+))?
+    [\x00-\x20]*
+    (?P<suffix>(?:[A-Z/][A-Z0-9/.-]*)?)
+    """,
+    re.VERBOSE | re.ASCII,
+)
 _STRING = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")
 _CHARACTER_DATA = re.compile(r"[A-Z]\w*", re.ASCII | re.IGNORECASE)
 _LIMIT = 9.9e37
-# M is milli, and MA is mega. For hertz and ohm, M is mega too (IEEE 488.2).
+_MAX_DIGITS = 255
+_MAX_EXPONENT = 32000
+_MAX_SUFFIX_LENGTH = 12
+# M is milli, and MA is mega. For hertz and ohm, M is mega too (IEEE 488.2, chapter 7.7.3.4).
 _MULTIPLIERS = {
     "EX": "1E18",
     "PE": "1E15",
@@ -44,6 +57,8 @@ def split_mnemonic(mnemonic: str) -> tuple[str, str]:
     match = re.fullmatch(r"([A-Z]+)[a-z]*(\d*)", mnemonic, re.ASCII)
     if not match:
         raise ValueError(f"{mnemonic!r} must be in the form VOLTage")
+    if len(mnemonic) > MAX_MNEMONIC_LENGTH:
+        raise ValueError(f"{mnemonic} is longer than {MAX_MNEMONIC_LENGTH} characters")
     return match[1] + match[2], mnemonic.upper()
 
 
@@ -64,11 +79,7 @@ class Number:
         text = text.upper()
         match = _NUMBER.fullmatch(text)
         if match:
-            # Decimal gives exactly 0.02 for 20 mW, and float would give 0.02 or its neighbour.
-            # The exponent is limited first, because Decimal can't scale the largest ones.
-            value = float(match[1])
-            if abs(value) <= _LIMIT:
-                value = float(Decimal(repr(value)) * self._multiplier(match[2]))
+            value = self._read(**match.groupdict(default="0"))
         else:
             value = self._named_value(text)
         if (
@@ -78,6 +89,15 @@ class Number:
         ):
             raise ScpiError(-222, text)
         return value
+
+    def _read(self, sign: str, mantissa: str, exponent: str, suffix: str) -> float:
+        if len(mantissa.replace(".", "").lstrip("0")) > _MAX_DIGITS:
+            raise ScpiError(-124)
+        # Not int(), because it refuses very long numbers
+        if abs(Decimal(exponent)) > _MAX_EXPONENT:
+            raise ScpiError(-123, exponent)
+        # Decimal gives exactly 0.02 for 20 mW, and float could give a neighbour of it
+        return float(Decimal(f"{sign}{mantissa}E{exponent}") * self._multiplier(suffix))
 
     def _named_value(self, text: str) -> float:
         names = {
@@ -97,6 +117,8 @@ class Number:
     def _multiplier(self, suffix: str) -> Decimal:
         if not suffix:
             return Decimal(1)
+        if len(suffix) > _MAX_SUFFIX_LENGTH:
+            raise ScpiError(-134, suffix)
         if not self.unit:
             raise ScpiError(-138, suffix)
         unit = self.unit.upper()
@@ -153,6 +175,13 @@ class Text:
         return text[1:-1].replace(quote * 2, quote)
 
 
+class ArbitraryText(str):
+    """An answer that can contain any ASCII character except a newline.
+
+    The client can't tell where it ends, so it has to be the last answer of a message.
+    """
+
+
 def format_value(value: Any) -> str:
     """Format what a query returned. A str is sent as it is, so quote it first if necessary."""
     if isinstance(value, str):
@@ -163,10 +192,13 @@ def format_value(value: Any) -> str:
         return str(value)
     if isinstance(value, float):
         if math.isnan(value):
-            return "9.91E37"
+            return "9.91E+37"
         if math.isinf(value):
-            return "9.9E37" if value > 0 else "-9.9E37"
-        return repr(value).upper()
+            return "9.9E+37" if value > 0 else "-9.9E+37"
+        mantissa, *exponent = repr(value).upper().split("E")
+        if exponent and "." not in mantissa:
+            mantissa += ".0"
+        return "E".join([mantissa, *exponent])
     if isinstance(value, (list, tuple)):
         return ",".join(format_value(item) for item in value)
     raise TypeError(f"A query can't return {type(value).__name__}")

@@ -1,4 +1,4 @@
-"""SCPI errors and the queue that a client reads them from (SCPI-99, SYSTem:ERRor)."""
+"""SCPI errors and the queue that a client reads them from (SCPI-99, chapter 21.8)."""
 
 from collections import deque
 
@@ -14,11 +14,15 @@ MESSAGES = {
     -108: "Parameter not allowed",
     -109: "Missing parameter",
     -110: "Command header error",
+    -112: "Program mnemonic too long",
     -113: "Undefined header",
     -114: "Header suffix out of range",
     -120: "Numeric data error",
+    -123: "Exponent too large",
+    -124: "Too many digits",
     -128: "Numeric data not allowed",
     -131: "Invalid suffix",
+    -134: "Suffix too long",
     -138: "Suffix not allowed",
     -141: "Invalid character data",
     -148: "Character data not allowed",
@@ -44,6 +48,7 @@ MESSAGES = {
     -410: "Query INTERRUPTED",
     -420: "Query UNTERMINATED",
     -430: "Query DEADLOCKED",
+    -440: "Query UNTERMINATED after indefinite response",
 }
 
 _MAX_TEXT_LENGTH = 255

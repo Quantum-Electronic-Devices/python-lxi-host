@@ -2,10 +2,11 @@
 
 from .errors import ErrorQueue, ScpiError
 from .instrument import Context, Identity, Instrument
-from .parameters import Boolean, Choice, Number, Text
+from .parameters import ArbitraryText, Boolean, Choice, Number, Text
 from .session import Session
 
 __all__ = [
+    "ArbitraryText",
     "Boolean",
     "Choice",
     "Context",

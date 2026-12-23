@@ -4,7 +4,7 @@ import logging
 
 from .errors import ErrorQueue, ScpiError
 from .instrument import Context, Instrument
-from .parameters import format_value
+from .parameters import ArbitraryText, format_value
 from .parser import Unit, parse
 
 _logger = logging.getLogger(__name__)
@@ -25,12 +25,14 @@ class Session:
         """Run the commands of a message in order. Return the answers, or None if there are none.
 
         After a command that can't be understood, the rest of the message is ignored. After one
-        that can't be carried out, the message continues.
+        that can't be carried out, the message continues. IEEE 488.2 allows both.
         """
-        answers = []
+        answers: list[str] = []
         try:
             for unit in parse(message):
                 try:
+                    if unit.is_query and answers and isinstance(answers[-1], ArbitraryText):
+                        raise ScpiError(-440)
                     answer = await self._run(unit)
                 except ScpiError as error:
                     if error.is_command_error:
@@ -49,7 +51,9 @@ class Session:
         context = Context(self.instrument, self.user, self.errors, suffixes)
         try:
             result = await command.handler(context, *values)
-            return format_value(result) if command.is_query else None
+            if not command.is_query:
+                return None
+            return result if isinstance(result, ArbitraryText) else format_value(result)
         except ScpiError:
             raise
         except Exception as error:

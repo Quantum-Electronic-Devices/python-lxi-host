@@ -8,9 +8,10 @@ from itertools import product
 from typing import Any
 
 from .errors import ErrorQueue, ScpiError
-from .parameters import Parameter, split_mnemonic
+from .parameters import ArbitraryText, Parameter, split_mnemonic
 
 SCPI_VERSION = "1999.0"
+_MAX_IDENTITY_LENGTH = 72
 
 _COMMON_PATTERN = re.compile(r"\*[A-Z]+\??")
 _PATTERN = re.compile(r"(\[:?[A-Za-z]\w*#?:?\]|:?[A-Za-z]\w*#?)+\??", re.ASCII)
@@ -19,7 +20,7 @@ _NODE = re.compile(r"(\[?):?([A-Za-z]\w*)(#?)", re.ASCII)
 
 @dataclass(frozen=True)
 class Identity:
-    """The answer to *IDN?."""
+    """The answer to *IDN?. Use 0 for a serial number or firmware that is not known."""
 
     manufacturer: str
     model: str
@@ -30,6 +31,8 @@ class Identity:
         for field in astuple(self):
             if not re.fullmatch(r"[ -~]+", field) or re.search(r"[,;]", field):
                 raise ValueError(f"{field!r} must be printable ASCII without comma or semicolon")
+        if len(str(self)) > _MAX_IDENTITY_LENGTH:
+            raise ValueError(f"{self} is longer than {_MAX_IDENTITY_LENGTH} characters")
 
     def __str__(self) -> str:
         return ",".join(astuple(self))
@@ -117,7 +120,8 @@ class Instrument:
         left out, and # marks a numeric suffix: OUTPut#[:STATe]. It ends in ? for a query.
 
         The function is called with a Context and the value of each parameter. A query returns a
-        number, a bool, a str, or a list of them. To report an error, raise a ScpiError.
+        number, a bool, a str, a list of them, or ArbitraryText. To report an error, raise a
+        ScpiError.
 
         Commands of different clients run at the same time, so the function has to use a lock
         where the hardware needs one. It must not block: use asyncio.to_thread() for blocking code.
@@ -144,8 +148,8 @@ class Instrument:
         raise ScpiError(-113, header)
 
 
-async def _identify(context: Context) -> str:
-    return str(context.instrument.identity)
+async def _identify(context: Context) -> ArbitraryText:
+    return ArbitraryText(context.instrument.identity)
 
 
 async def _clear(context: Context) -> None:

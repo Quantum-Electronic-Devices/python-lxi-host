@@ -43,12 +43,12 @@ def error_number(answer_and_error):
 
 
 def test_built_in_queries(instrument):
-    answer, error = run(instrument, "*IDN?;:syst:err?;VERS?\n")
-    assert answer == 'Maker,Model 1,42,1.0;0,"No error";1999.0'
+    answer, error = run(instrument, ":syst:err?;VERS?;*IDN?\n")
+    assert answer == '0,"No error";1999.0;Maker,Model 1,42,1.0'
     assert error == '0,"No error"'
 
 
-@pytest.mark.parametrize("field", ["", "a,b", "a;b", "a\nb", "ä"])
+@pytest.mark.parametrize("field", ["", "a,b", "a;b", "a\nb", "ä", "x" * 60])
 def test_identity_rejects_what_breaks_the_answer(field):
     with pytest.raises(ValueError):
         Identity("Maker", field, "42", "1.0")
@@ -64,9 +64,7 @@ def test_spellings_of_a_command(instrument, header, suffix):
     assert calls == [(suffix, True)]
 
 
-@pytest.mark.parametrize(
-    "header", ["OUTPU", "OUT", "OUTP:STA", "OUTP:STAT2", "OUTP" + 5000 * "1", "OUTP?", "STAT"]
-)
+@pytest.mark.parametrize("header", ["OUTPU", "OUT", "OUTP:STA", "OUTP:STAT2", "OUTP?", "STAT"])
 def test_wrong_spellings(instrument, header):
     calls = record(instrument, "OUTPut#[:STATe]", Boolean())
     assert error_number(run(instrument, f"{header} ON")) == -113
@@ -105,6 +103,9 @@ def test_separators_inside_strings(instrument):
         ("MIN", -20),
         ("maximum", 25),
         ("DEF", 3),
+        ("1 e +1\0W", 10),
+        ("0" * 300 + "1", 1),
+        ("1E" + "0" * 5000 + "1", 10),
     ],
 )
 def test_numbers(text, value):
@@ -116,8 +117,12 @@ def test_numbers(text, value):
     [
         ("26", -222),
         ("-1", -222),
-        ("1E999999999", -222),
-        ("1E-999999999 W", 0),
+        ("1E32000", -222),
+        ("1E-32000 W", 0),
+        ("1E32001", -123),
+        ("1E" + "9" * 5000, -123),
+        ("1" * 256, -124),
+        ("1 " + "W" * 13, -134),
         ("1 V", -131),
         ("1 XW", -131),
         ("DEF", -148),
@@ -169,9 +174,11 @@ def test_number_of_parameters(instrument):
     [
         (True, "1"),
         (3, "3"),
-        (1e-7, "1E-07"),
-        (math.nan, "9.91E37"),
-        (-math.inf, "-9.9E37"),
+        (1e-7, "1.0E-07"),
+        (1.5e30, "1.5E+30"),
+        (0.25, "0.25"),
+        (math.nan, "9.91E+37"),
+        (-math.inf, "-9.9E+37"),
         ([1, 2.5, "FIX"], "1,2.5,FIX"),
     ],
 )
@@ -209,7 +216,7 @@ def test_unexpected_exception_is_logged_and_hidden(instrument, caplog):
     async def handler(context):
         raise RuntimeError("secret")
 
-    answer, error = run(instrument, "FAIL?;*IDN?")
+    answer, error = run(instrument, "FAIL?;*IDN?;")
     assert answer == "Maker,Model 1,42,1.0"
     assert error == '-300,"Device-specific error;FAIL?"'
     assert "secret" in caplog.text
@@ -244,6 +251,28 @@ def test_errors_belong_to_one_client(instrument):
         assert await first.execute("SYST:ERR?") == '-113,"Undefined header;:NOPE"'
 
     asyncio.run(scenario())
+
+
+def test_nothing_can_be_asked_after_an_answer_without_an_end(instrument):
+    calls = record(instrument, "OUTPut", Boolean())
+    answer, error = run(instrument, "*IDN?;SYST:VERS?;:OUTP OFF")
+    assert answer == "Maker,Model 1,42,1.0"
+    assert error == '-440,"Query UNTERMINATED after indefinite response"'
+    assert calls == [(False,)]
+
+
+def test_empty_commands_are_allowed(instrument):
+    calls = record(instrument, "POWer", Number())
+    assert run(instrument, ";\x01POW\x02 1 ;; POW 2;\r\n") == (None, '0,"No error"')
+    assert calls == [(1,), (2,)]
+
+
+def test_words_have_at_most_12_characters(instrument):
+    assert error_number(run(instrument, "ABCDEFGHIJKL")) == -113
+    assert error_number(run(instrument, "ABCDEFGHIJKLM")) == -112
+    assert error_number(run(instrument, "OUTP" + 5000 * "1")) == -112
+    with pytest.raises(ValueError, match="longer than 12"):
+        record(instrument, "ABCDefghijklm")
 
 
 def test_error_queue_overflow():
