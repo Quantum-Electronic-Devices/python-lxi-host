@@ -1,0 +1,173 @@
+import asyncio
+import contextlib
+import struct
+
+import pytest
+
+from lxi_host.vxi11.port_mapper import PortMapper
+from lxi_host.vxi11.rpc import Arguments, RpcError, pack_opaque, pack_record
+
+PROGRAMS = {(395183, 1): 1234}
+ASK_PORT = (395183, 1, 6, 0)
+MAPPER = (100000, 2)
+
+
+def pack(*values):
+    return struct.pack(f">{len(values)}I", *values)
+
+
+def call(procedure, *arguments, program=MAPPER, rpc_version=2, message_type=0):
+    # The number 7 comes back in the reply. The client gives a name of three bytes.
+    credentials = pack(1) + pack_opaque(b"abc") + pack(0, 0)
+    header = pack(7, message_type, rpc_version, *program, procedure)
+    return header + credentials + pack(*arguments)
+
+
+def reply(*values, status=0):
+    return pack(7, 1, 0, 0, 0, status, *values)
+
+
+@contextlib.asynccontextmanager
+async def running(programs=PROGRAMS):
+    server = PortMapper(programs, "127.0.0.1", 0)
+    await server.start()
+    try:
+        yield server
+    finally:
+        await server.close()
+
+
+async def ask(server, *records):
+    """Send records over TCP, and return all that comes back until the server is done."""
+    reader, writer = await asyncio.open_connection("127.0.0.1", server.port)
+    writer.write(b"".join(records))
+    writer.write_eof()
+    async with asyncio.timeout(5):
+        answer = await reader.read()
+    writer.close()
+    return answer
+
+
+class Client(asyncio.DatagramProtocol):
+    def __init__(self):
+        self.replies = asyncio.Queue()
+
+    def datagram_received(self, data, address):
+        self.replies.put_nowait(data)
+
+
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        (call(0), reply()),
+        (call(3, *ASK_PORT), reply(1234)),
+        (call(3, 395183, 1, 17, 0), reply(0)),
+        (call(3, 395184, 1, 6, 0), reply(0)),
+        (call(3, 395183), reply(status=4)),
+        (call(4), reply(1, 395183, 1, 6, 1234, 0)),
+        (call(5, 395183, 1, 0, 0), reply(1234, 0)),
+        (call(5, 395183, 1, 10, 0), reply(status=3)),
+        (call(5, 395184, 1, 0, 0), reply(status=3)),
+        (call(1, *ASK_PORT), reply(status=3)),
+        (call(0, program=(100001, 2)), reply(status=1)),
+        (call(0, program=(100000, 3)), reply(2, 2, status=2)),
+    ],
+)
+def test_tcp(message, expected):
+    async def run():
+        async with running() as server:
+            assert await ask(server, pack_record(message)) == pack_record(expected)
+
+    asyncio.run(run())
+
+
+def test_fragments_and_several_calls():
+    message = call(3, *ASK_PORT)
+    fragments = pack(10) + message[:10] + pack_record(message[10:])
+
+    async def run():
+        async with running() as server:
+            answer = await ask(server, fragments, pack_record(call(0)))
+            assert answer == pack_record(reply(1234)) + pack_record(reply())
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(
+    "data",
+    [
+        b"",
+        pack(100) + b"cut off",
+        pack(1 << 31 | 1025),
+        pack_record(b"short"),
+        pack_record(call(0, rpc_version=3)),
+        pack_record(call(0, message_type=1)),
+    ],
+)
+def test_malformed_tcp(data):
+    async def run():
+        async with running() as server:
+            assert await ask(server, data) == b""
+
+    asyncio.run(run())
+
+
+def test_udp():
+    async def run():
+        async with running() as server:
+            transport, client = await asyncio.get_running_loop().create_datagram_endpoint(
+                Client, remote_addr=("127.0.0.1", server.udp_port)
+            )
+            # None of these gets an answer
+            transport.sendto(b"short")
+            transport.sendto(call(4))
+            transport.sendto(call(5, 395184, 1, 0, 0))
+            transport.sendto(call(3, *ASK_PORT))
+            async with asyncio.timeout(5):
+                assert await client.replies.get() == reply(1234)
+            transport.sendto(call(5, 395183, 1, 0, 0))
+            async with asyncio.timeout(5):
+                assert await client.replies.get() == reply(1234, 0)
+            transport.close()
+
+    asyncio.run(run())
+
+
+def test_programs_can_change():
+    programs = {}
+
+    async def run():
+        async with running(programs) as server:
+            message = pack_record(call(3, *ASK_PORT))
+            assert await ask(server, message) == pack_record(reply(0))
+            programs[395183, 1] = 5
+            assert await ask(server, message) == pack_record(reply(5))
+
+    asyncio.run(run())
+
+
+def test_udp_port_in_use(monkeypatch):
+    async def fail(*args, **options):
+        raise OSError("The port is in use")
+
+    async def run():
+        monkeypatch.setattr(asyncio.get_running_loop(), "create_datagram_endpoint", fail)
+        server = PortMapper(PROGRAMS, "127.0.0.1", 0)
+        with pytest.raises(OSError, match="in use"):
+            await server.start()
+        # It does not listen on the TCP port either
+        assert server.port == 0
+        assert server.udp_port == 0
+
+    asyncio.run(run())
+
+
+def test_arguments():
+    arguments = Arguments(pack(1, 0) + b"\xff\xff\xff\xfe" + pack_opaque(b"abcde") + pack(9))
+    assert arguments.boolean() is True
+    assert arguments.boolean() is False
+    assert arguments.signed() == -2
+    assert arguments.opaque() == b"abcde"
+    assert arguments.unsigned() == 9
+    with pytest.raises(RpcError):
+        arguments.unsigned()
