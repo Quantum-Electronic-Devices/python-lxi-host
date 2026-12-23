@@ -22,7 +22,10 @@ Repository = "https://github.com/Quantum-Electronic-Devices/python-lxi-host"
 
 [dependency-groups]
 lint = ["ruff~=0.14"]
-test = ["pytest~=9.0"]
+test = ["pytest~=9.0", "xmlschema~=4.0"]
+
+[tool.setuptools.package-data]
+lxi_host = ["py.typed", "schemas/*/*.xsd"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
