@@ -50,6 +50,24 @@ await server.start()
 await server.close()
 ```
 
+A new device can create its own certificate, with the extra `certificates` of this package:
+
+```python
+from lxi_host.certificates import ensure_certificate
+
+ensure_certificate(
+    Path("device.crt"),
+    Path("device.key"),
+    common_name="Maker Model 1 - 42",
+    manufacturer="Maker",
+    model="Model 1",
+    serial_number="42",
+    hostnames=["device.local"],
+)
+```
+
+It never expires, and existing files are kept. Browsers warn about it until the user imports it.
+
 Clients that use HTTP on port 80 are sent to HTTPS. `redirect_port=None` turns this off.
 
 HTTP/2 is available with `http2=True` and the extra `http2`. It is off by default.
@@ -148,7 +166,7 @@ Python 3.12 or newer on Linux or Windows.
 this package should pin its libraries in the same way. After a change of the dependencies in
 `pyproject.toml`, or to get newer versions, write the file again with [uv](https://docs.astral.sh/uv/):
 
-    uv pip compile pyproject.toml --extra web --extra http2 --group build --group lint --group test --universal --python-version 3.12 --generate-hashes --upgrade -o requirements-dev.txt
+    uv pip compile pyproject.toml --extra certificates --extra web --extra http2 --group build --group lint --group test --universal --python-version 3.12 --generate-hashes --upgrade -o requirements-dev.txt
 
 ## Specifications
 
