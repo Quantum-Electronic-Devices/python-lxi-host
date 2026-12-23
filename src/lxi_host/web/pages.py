@@ -1,0 +1,94 @@
+"""The HTML pages. Everything that comes from outside has to go through escape()."""
+
+import base64
+import mimetypes
+from collections.abc import Iterable
+from html import escape
+from pathlib import Path
+
+from ..identification import LXI_VERSION, Identification, NetworkInterface
+
+_STYLE = """
+:root { color-scheme: light dark; }
+body { font: 1rem/1.5 system-ui, sans-serif; max-width: 50rem; margin: 0 auto; padding: 1rem; }
+header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+header img { height: 4rem; }
+table { border-collapse: collapse; width: 100%; }
+th, td { text-align: left; vertical-align: top; padding: .4rem .5rem;
+  border-bottom: 1px solid #8886; overflow-wrap: anywhere; }
+th { width: 40%; font-weight: 600; }
+"""
+
+
+def read_logo(path: Path) -> str:
+    """Return a picture as a data URL. The addresses below /lxi are reserved, so it gets none."""
+    content_type, _ = mimetypes.guess_type(path.name)
+    if content_type is None or not content_type.startswith("image/"):
+        raise ValueError(f"{path} is not a picture")
+    return f"data:{content_type};base64,{base64.b64encode(path.read_bytes()).decode()}"
+
+
+def welcome_page(device: Identification, logo: str | None) -> str:
+    """The page that shows what the device is and how to reach it."""
+    description = device.user_description or (
+        f"{device.manufacturer} {device.model} - {device.serial_number}"
+    )
+    functions = [f"{function.name} {function.version}" for function in device.extended_functions]
+    content = _table(
+        [
+            ("LXI Device Model", [device.model]),
+            ("Manufacturer", [device.manufacturer]),
+            ("Serial Number", [device.serial_number]),
+            ("Description", [description]),
+            ("LXI Extended Functions", functions or ["None"]),
+            ("LXI Version", [LXI_VERSION]),
+            ("Firmware Revision", [device.firmware_revision]),
+        ]
+    )
+    for interface in device.interfaces:
+        name = f" {interface.name}" if interface.name else ""
+        content += f"<h2>Network{escape(name)}</h2>\n{_interface(interface)}"
+    title = f"LXI – {device.manufacturer}-{device.model}-{device.serial_number}-{description}"
+    return _page(title, f"{device.manufacturer} {device.model}", content, logo)
+
+
+def _interface(interface: NetworkInterface) -> str:
+    hostname = interface.hostname or ""
+    if hostname.endswith(".local"):
+        # LXI wants to see the complete name, with the dot for the root domain
+        hostname += "."
+    return _table(
+        [
+            ("Hostname", [hostname]),
+            ("MAC Address", [interface.mac_address or ""]),
+            ("TCP/IP Address", interface.ip_addresses),
+            ("Instrument Address String", interface.address_strings),
+        ]
+    )
+
+
+def _table(rows: Iterable[tuple[str, Iterable[str]]]) -> str:
+    lines = [
+        f'<tr><th scope="row">{escape(name)}</th><td>{"<br>".join(map(escape, values))}</td></tr>'
+        for name, values in rows
+    ]
+    return "<table>\n" + "\n".join(lines) + "\n</table>\n"
+
+
+def _page(title: str, heading: str, content: str, logo: str | None) -> str:
+    image = f'<img src="{escape(logo)}" alt="LXI">' if logo else ""
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{escape(title)}</title>
+<style>{_STYLE}</style>
+</head>
+<body>
+<header><h1>{escape(heading)}</h1>{image}</header>
+<main>
+{content}</main>
+</body>
+</html>
+"""
