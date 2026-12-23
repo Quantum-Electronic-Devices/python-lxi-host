@@ -3,12 +3,22 @@
 import ssl
 from pathlib import Path
 
+# What NIST SP 800-52 Rev. 2 permits, without the old CBC mode
+_TLS12_CIPHERS = "ECDHE+AESGCM"
+_TLS13_CIPHERS = "TLS_AES_256_GCM_SHA384:TLS_AES_128_GCM_SHA256"
+
 
 def create_ssl_context(certificate: Path, key: Path) -> ssl.SSLContext:
     """Raises an OSError if a file can't be read or has the wrong content."""
     context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
     # LXI Device Specification 1.6.2, chapter 9.1
     context.minimum_version = ssl.TLSVersion.TLSv1_2
+    context.set_ciphers(_TLS12_CIPHERS)
+    # Only Python 3.15 and newer can change the ones of TLS 1.3. The older versions also accept
+    # ChaCha20-Poly1305, but only from clients that offer nothing else.
+    set_tls13_ciphers = getattr(context, "set_ciphersuites", None)
+    if set_tls13_ciphers is not None:
+        set_tls13_ciphers(_TLS13_CIPHERS)
     context.load_cert_chain(certificate, key)
     return context
 
