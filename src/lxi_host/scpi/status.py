@@ -28,6 +28,7 @@ class StatusBit(IntFlag):
     """The bits of the status byte."""
 
     ERRORS = 4
+    MESSAGE_AVAILABLE = 16
     EVENTS = 32
     MASTER_SUMMARY = 64
 
@@ -54,6 +55,8 @@ class Status:
         self.events = Event.POWER_ON
         self.event_enable = 0
         self.service_request_enable = 0
+        self.message_available = False
+        """Set by a server that knows whether the client has read its last answer."""
 
     def _note_error(self, error: ScpiError) -> None:
         # The positive numbers belong to the instrument
@@ -62,9 +65,15 @@ class Status:
     @property
     def byte(self) -> int:
         """The answer to *STB?."""
+        return self.get_byte(self.message_available)
+
+    def get_byte(self, message_available: bool) -> int:
+        """Return the status byte for a client that sees an unread answer, or none."""
         byte = 0
         if self.errors:
             byte |= StatusBit.ERRORS
+        if message_available:
+            byte |= StatusBit.MESSAGE_AVAILABLE
         if self.events & self.event_enable:
             byte |= StatusBit.EVENTS
         if byte & self.service_request_enable:

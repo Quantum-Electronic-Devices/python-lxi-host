@@ -98,9 +98,13 @@ class HislipError(Exception):
     been skipped, and the next one can be read.
     """
 
-    def __init__(self, code: FatalErrorCode | ErrorCode, text: str) -> None:
+    def __init__(
+        self, code: FatalErrorCode | ErrorCode, text: str, *, type_number: int | None = None
+    ) -> None:
         super().__init__(text)
         self.code = code
+        self.type_number = type_number
+        """The type of the message, if it is known."""
         self.is_fatal = isinstance(code, FatalErrorCode)
 
     @property
@@ -128,7 +132,9 @@ async def read_message(reader: asyncio.StreamReader, max_payload: int) -> Messag
     if length > max_payload:
         await _skip(reader, length)
         raise HislipError(
-            ErrorCode.MESSAGE_TOO_LARGE, f"The payload is limited to {max_payload} bytes"
+            ErrorCode.MESSAGE_TOO_LARGE,
+            f"The payload is limited to {max_payload} bytes",
+            type_number=type_number,
         )
     payload = await reader.readexactly(length)
     try:
