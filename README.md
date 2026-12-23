@@ -52,6 +52,12 @@ await server.close()
 
 Clients that use HTTP on port 80 are sent to HTTPS. `redirect_port=None` turns this off.
 
+HTTP/2 is available with `http2=True` and the extra `http2`. It is off by default.
+
+> [!NOTE]
+> HTTP/2 is experimental, because the package behind it, [zttp](https://pypi.org/project/zttp/), is
+> experimental and according to its authors not ready for production.
+
 Linux only lets programs with the right to do so listen on ports below 1024.
 
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
@@ -141,7 +147,7 @@ Python 3.12 or newer on Linux or Windows.
 this package should pin its libraries in the same way. After a change of the dependencies in
 `pyproject.toml`, or to get newer versions, write the file again with [uv](https://docs.astral.sh/uv/):
 
-    uv pip compile pyproject.toml --extra web --group build --group lint --group test --universal --python-version 3.12 --generate-hashes --upgrade -o requirements-dev.txt
+    uv pip compile pyproject.toml --extra web --extra http2 --group build --group lint --group test --universal --python-version 3.12 --generate-hashes --upgrade -o requirements-dev.txt
 
 ## Specifications
 
