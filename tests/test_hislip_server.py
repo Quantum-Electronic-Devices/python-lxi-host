@@ -546,3 +546,170 @@ def test_service_request_for_a_condition(instrument):
             instrument.questionable.set(Questionable.VOLTAGE)
 
     asyncio.run(main())
+
+
+@pytest.mark.parametrize("start", [b"", b"HS"])
+def test_client_leaves_before_its_first_message(instrument, start):
+    async def main():
+        async with running(instrument) as server:
+            channel = await Channel.open(server)
+            channel.writer.write(start)
+            channel.writer.write_eof()
+            assert await channel.reader.read() == b""
+            await Client.open(server)
+
+    asyncio.run(main())
+
+
+def test_client_without_a_second_channel_is_disconnected(instrument, monkeypatch):
+    monkeypatch.setattr("lxi_host.hislip.server._SETUP_TIMEOUT", 0.1)
+
+    async def main():
+        async with running(instrument) as server:
+            channel = await Channel.open(server)
+            await channel.ask(MessageType.INITIALIZE, 0, 0x0101 << 16, b"hislip0")
+            assert await channel.reader.read() == b""
+            # The others can take their time after the setup
+            client = await Client.open(server)
+            await asyncio.sleep(0.2)
+            assert await client.query(b"*IDN?") == IDENTITY
+
+    asyncio.run(main())
+
+
+def test_each_session_has_its_own_id(instrument, monkeypatch):
+    ids = iter([7, 7, 7, 8])
+    monkeypatch.setattr("lxi_host.hislip.server.secrets.randbelow", lambda limit: next(ids))
+
+    async def main():
+        async with running(instrument) as server:
+            clients = [await Client.open(server) for _ in range(2)]
+            assert [client.response.parameter & 0xFFFF for client in clients] == [7, 8]
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("name", ["sync", "asynchronous"])
+def test_connection_breaks_inside_a_message(instrument, name):
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            assert await client.query(b"*OPC?") == b"1\n"
+            channel = getattr(client, name)
+            channel.writer.write(b"HS")
+            channel.writer.write_eof()
+            assert await channel.reader.read() == b""
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("name", ["sync", "asynchronous"])
+def test_error_messages_of_a_client(instrument, name):
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            channel = getattr(client, name)
+            channel.send(MessageType.ERROR, ErrorCode.UNIDENTIFIED, 0, b"Something is wrong")
+            # The session goes on
+            assert await client.query(b"*OPC?") == b"1\n"
+            assert await client.status(client.next_id) == 0
+            channel.send(MessageType.FATAL_ERROR, FatalErrorCode.UNIDENTIFIED, 0, b"I give up")
+            assert await channel.reader.read() == b""
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize("name", ["sync", "asynchronous"])
+def test_fatal_errors_end_both_channels(instrument, name):
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            getattr(client, name).send(MessageType.INITIALIZE)
+            for channel in client.sync, client.asynchronous:
+                error = await channel.receive()
+                assert error.type is MessageType.FATAL_ERROR
+                assert error.control_code == FatalErrorCode.INVALID_INITIALIZATION
+
+    asyncio.run(main())
+
+
+@pytest.mark.parametrize(
+    ("message", "code"),
+    [
+        (Message(MessageType.ASYNC_MAXIMUM_MESSAGE_SIZE, payload=b"1"), ErrorCode.UNIDENTIFIED),
+        (Message(MessageType.ASYNC_LOCK, 5), ErrorCode.UNKNOWN_CONTROL_CODE),
+    ],
+)
+def test_wrong_values_on_the_asynchronous_channel(instrument, message, code):
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            client.asynchronous.writer.write(bytes(message))
+            error = await client.asynchronous.receive()
+            assert (error.type, error.control_code) == (MessageType.ERROR, code)
+            assert await client.status(client.next_id) == 0
+
+    asyncio.run(main())
+
+
+def test_client_leaves_while_its_query_runs(instrument):
+    async def main():
+        started, release = slow_command(instrument)
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            client.write(b"SLOW?")
+            await started.wait()
+            client.sync.writer.write_eof()
+            await asyncio.sleep(0.05)
+            release.set()
+            # The client has only finished sending, so it still gets the answer
+            assert (await client.sync.receive()).payload == b"1\n"
+            assert await client.sync.receive() is None
+
+    asyncio.run(main())
+
+
+def test_condition_changes_while_a_client_leaves(instrument):
+    async def main():
+        started, release = slow_command(instrument)
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            await client.query(b"*CLS;*SRE 8;STAT:QUES:ENAB 1;*OPC?")
+            client.write(b"SLOW?", delivered=True)
+            await started.wait()
+            client.asynchronous.writer.close()
+            await asyncio.sleep(0.05)
+            # The command still runs, but there is no channel for the service request any more
+            instrument.questionable.set(Questionable.VOLTAGE)
+            release.set()
+            assert (await client.sync.receive()).payload == b"1\n"
+
+    asyncio.run(main())
+
+
+def test_device_clear_stops_a_long_answer(instrument):
+    size = 50_000_000
+
+    @instrument.command("LONG?")
+    async def long(context):
+        return "x" * size
+
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            client.write(b"LONG?")
+            first = await client.sync.receive()
+            assert first.type is MessageType.DATA
+            # The client does not read the rest, so the server has to wait in the middle of it
+            await asyncio.sleep(0.1)
+            await client.asynchronous.ask(MessageType.ASYNC_DEVICE_CLEAR)
+            client.sync.send(MessageType.DEVICE_CLEAR_COMPLETE)
+            received = len(first.payload)
+            while (message := await client.sync.receive()).type is MessageType.DATA:
+                received += len(message.payload)
+            assert message == Message(MessageType.DEVICE_CLEAR_ACKNOWLEDGE)
+            assert received < size
+            client.next_id = FIRST_ID
+            assert await client.query(b"*IDN?") == IDENTITY
+
+    asyncio.run(main())

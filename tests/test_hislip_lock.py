@@ -4,6 +4,7 @@ import pytest
 from test_hislip_server import Client, record, running, slow_command
 
 from lxi_host.hislip import ErrorCode, Message, MessageType
+from lxi_host.hislip.lock import InstrumentLock
 from lxi_host.scpi import Identity, Instrument
 
 FAILED, SUCCESS, SHARED_RELEASED, ERROR = range(4)
@@ -237,3 +238,7 @@ def test_device_clear_keeps_locks_but_ends_a_release(instrument):
             assert await info(second) == expected
 
     run_with_clients(2, instrument, test)
+
+
+def test_release_without_a_lock():
+    assert InstrumentLock().release(object()) == ERROR

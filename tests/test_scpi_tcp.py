@@ -210,6 +210,10 @@ def test_client_that_resets_the_connection_does_not_disturb_others(instrument, c
     assert not [record for record in caplog.records if record.levelname == "ERROR"]
 
 
+def test_port_is_known_before_the_start(instrument):
+    assert TcpServer(instrument).port == 5025
+
+
 def test_start_errors(instrument):
     async def main():
         async with running(instrument) as server:
