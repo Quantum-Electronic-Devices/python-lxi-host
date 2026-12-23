@@ -16,6 +16,30 @@ has been tested for LXI conformance.
 - The LXI API, and the settings of the LXI Security extended function
 - VXI-11, for older clients
 
+## Web pages
+
+```python
+from pathlib import Path
+
+from lxi_host.identification import Identification, NetworkInterface
+from lxi_host.web import WebApp
+
+
+def identify():
+    interface = NetworkInterface(hostname="device.local", ip_addresses=["192.168.1.2"])
+    return Identification("Maker", "Model 1", "42", "1.0", [interface])
+
+
+app = WebApp(identify, logo=Path("lxi-logo.png"))
+```
+
+`app` is an ASGI application with the LXI welcome page at `/lxi` and the identification document at
+`/lxi/identification`. An ASGI server can run it alone or next to other pages, for example those of
+Django. LXI requires HTTPS on port 443.
+
+LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
+is not part of this library.
+
 ## SCPI commands
 
 ```python
