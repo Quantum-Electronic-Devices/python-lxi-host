@@ -22,7 +22,7 @@ jobs:
       matrix:
         os: [ ubuntu-latest, windows-latest ]
         # The oldest supported (see pyproject.toml) and the newest version
-        python-version: [ "3.11", "3.14" ]
+        python-version: [ "3.12", "3.14" ]
 
     steps:
     - name: Check out the repository

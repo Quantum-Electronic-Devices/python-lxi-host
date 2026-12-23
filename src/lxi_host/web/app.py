@@ -8,9 +8,9 @@ from typing import Any, NamedTuple
 from ..identification import SCHEMA_PATH, Identification, read_schema
 from .pages import read_logo, welcome_page
 
-Scope = MutableMapping[str, Any]
-Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
-Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
+type Scope = MutableMapping[str, Any]
+type Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
+type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 
 # Older clients look for the schema here (LXI API Extended Function 1.1, chapter 23.10.7)
 _OLD_SCHEMA_PATH = SCHEMA_PATH.removeprefix("/lxi/schemas")

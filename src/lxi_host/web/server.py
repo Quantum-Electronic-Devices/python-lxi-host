@@ -7,7 +7,7 @@ import socket
 import ssl
 from collections.abc import Callable, Iterator
 from pathlib import Path
-from typing import Any
+from typing import Any, override
 
 import uvicorn
 
@@ -154,11 +154,13 @@ class _Server(uvicorn.Server):
         # Set once the server has started, or can't start
         self._is_decided = asyncio.Event()
 
+    @override
     @contextlib.contextmanager
     def capture_signals(self) -> Iterator[None]:
         """Leave signals such as Ctrl+C to the program."""
         yield
 
+    @override
     async def startup(self, sockets: list[socket.socket] | None = None) -> None:
         await super().startup(sockets)
         self._is_decided.set()

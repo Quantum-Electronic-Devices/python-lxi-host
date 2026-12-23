@@ -57,7 +57,7 @@ class Context:
         return self.status.errors
 
 
-Handler = Callable[..., Awaitable[Any]]
+type Handler = Callable[..., Awaitable[Any]]
 
 
 class Command:
