@@ -181,6 +181,22 @@ server = HislipServer(
 )
 ```
 
+With SCRAM, clients prove that they know the password without sending it. The program stores keys
+instead of the password, and looks them up:
+
+```python
+from lxi_host.hislip import ScramKeys
+
+keys["alice"] = ScramKeys.from_password("password")
+
+
+async def find_scram_keys(user):
+    return keys.get(user)
+```
+
+`HislipServer` takes this function as `find_scram_keys`, together with `check_password` or alone.
+`ScramKeys.from_salted_password()` uses hashes that exist already, such as those of Django.
+
 `context.user` is then the name of the user, or `None` for all others. `require_login=True` keeps out
 those others, and `require_encryption=True` only those without encryption.
 

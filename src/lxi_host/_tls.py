@@ -1,5 +1,6 @@
 """TLS settings that all servers of this library share."""
 
+import hashlib
 import logging
 import re
 import ssl
@@ -18,6 +19,13 @@ _CERTIFICATE = re.compile(f"{ssl.PEM_HEADER}.*?{ssl.PEM_FOOTER}", re.DOTALL)
 # the padding PSS, all others use PKCS #1 v1.5.
 _RSA = bytes.fromhex("2a864886f70d0101")
 _RSA_PSS = _RSA + b"\x0a"
+# Those of the signatures that do not use SHA-256
+_SIGNATURE_HASHES = {
+    _RSA + b"\x0c": "sha384",
+    _RSA + b"\x0d": "sha512",
+    bytes.fromhex("2a8648ce3d040303"): "sha384",  # ECDSA
+    bytes.fromhex("2a8648ce3d040304"): "sha512",
+}
 
 _logger = logging.getLogger(__name__)
 
@@ -75,6 +83,19 @@ def _check_signatures(path: Path) -> None:
                 path,
             )
             return
+
+
+def end_point_binding(certificate: Path) -> bytes:
+    """Return the hash of the certificate that identifies this end of the connection (RFC 5929).
+
+    The hash function is the one of the signature, but at least SHA-256.
+    """
+    match = _CERTIFICATE.search(certificate.read_text(encoding="ascii", errors="replace"))
+    assert match is not None, "The file was loaded before, so it has a certificate"
+    der = ssl.PEM_cert_to_DER_cert(match[0])
+    return hashlib.new(
+        _SIGNATURE_HASHES.get(_find_signature_algorithm(der), "sha256"), der
+    ).digest()
 
 
 def _find_signature_algorithm(der: bytes) -> bytes:

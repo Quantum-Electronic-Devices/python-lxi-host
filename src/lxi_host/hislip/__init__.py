@@ -2,6 +2,7 @@
 
 from .login import PasswordCheck
 from .messages import ErrorCode, FatalErrorCode, HislipError, Message, MessageType, read_message
+from .scram import ScramKeyLookup, ScramKeys
 from .server import HislipServer
 
 __all__ = [
@@ -12,5 +13,7 @@ __all__ = [
     "Message",
     "MessageType",
     "PasswordCheck",
+    "ScramKeyLookup",
+    "ScramKeys",
     "read_message",
 ]

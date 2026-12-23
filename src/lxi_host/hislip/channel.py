@@ -33,6 +33,13 @@ class Channel:
         """True once TLS is established, until its end."""
         return self._tls is not None and self._held is None
 
+    @property
+    def tls_unique(self) -> bytes | None:
+        """What only the two ends of this TLS connection know (RFC 5929). TLS 1.3 has none."""
+        if self._tls is None or self._tls.version() == "TLSv1.3":
+            return None
+        return self._tls.get_channel_binding("tls-unique")
+
     async def start_tls(self, context: ssl.SSLContext) -> None:
         """Encrypt everything from now on. Raises an OSError if this fails."""
         self._held = []
