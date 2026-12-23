@@ -31,13 +31,6 @@ def options(files):
     return {"certificate": files[0], "key": files[1]}
 
 
-@pytest.fixture
-def context(authority):
-    context = ssl.create_default_context()
-    authority.configure_trust(context)
-    return context
-
-
 class Tls:
     """The client side of TLS. It takes the place of the reader and the writer of a channel."""
 

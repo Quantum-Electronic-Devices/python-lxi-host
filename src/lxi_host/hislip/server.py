@@ -1,4 +1,4 @@
-"""A HiSLIP server (IVI-6.1). So far without login."""
+"""A HiSLIP server (IVI-6.1)."""
 
 import asyncio
 import logging
@@ -14,6 +14,7 @@ from .._tls import create_ssl_context
 from ..scpi import Instrument, ScpiError, Session
 from .channel import Channel
 from .lock import InstrumentLock, LockResult, Signal
+from .login import Anonymous, LoginError, Mechanism, PasswordCheck, Plain
 from .messages import (
     ErrorCode,
     FatalErrorCode,
@@ -56,9 +57,28 @@ _UNENCRYPTED = (
 _RELEASE = 0
 _REQUEST = 1
 _SETUP_TIMEOUT = 10
+# Slows down those who try many passwords
+_REFUSAL_DELAY = 1
 _CLOSE_TIMEOUT = 5
 
+# What a client may send before a required login
+_BEFORE_LOGIN = (
+    *_UNENCRYPTED,
+    MessageType.GET_SASL_MECHANISM_LIST,
+    MessageType.AUTHENTICATION_START,
+    MessageType.AUTHENTICATION_EXCHANGE,
+)
+
 _logger = logging.getLogger(__name__)
+
+
+class _Security(NamedTuple):
+    """What a client can do and has to do to make its connection secure."""
+
+    ssl_context: ssl.SSLContext | None
+    requires_encryption: bool
+    requires_login: bool
+    check_password: PasswordCheck | None
 
 
 class HislipServer(StreamServer):
@@ -80,21 +100,31 @@ class HislipServer(StreamServer):
         certificate: Path | None = None,
         key: Path | None = None,
         require_encryption: bool = False,
+        check_password: PasswordCheck | None = None,
+        require_login: bool = False,
     ) -> None:
         """Without a host, the server listens on all interfaces. Port 0 picks a free port.
 
         With a certificate and its private key, which are PEM files, clients can encrypt the
         connection. If encryption is required, clients without it can't do anything.
+
+        With a password check, clients can log in once the connection is encrypted. If the login is
+        required, encryption is too. Otherwise, commands of other clients get None as the user.
         """
         super().__init__(host, port)
         if (certificate is None) != (key is None):
             raise ValueError("The certificate and its key belong together")
         if require_encryption and certificate is None:
             raise ValueError("Encryption needs a certificate")
+        if check_password is not None and certificate is None:
+            raise ValueError("Passwords need encryption, and with it a certificate")
+        if require_login and check_password is None:
+            raise ValueError("A login needs a password check")
         self._certificate = certificate
         self._key = key
-        self._requires_encryption = require_encryption
-        self._ssl_context: ssl.SSLContext | None = None
+        self._security = _Security(
+            None, require_encryption or require_login, require_login, check_password
+        )
         self._instruments = instruments
         self._max_message_length = max_message_length
         self._max_clients = max_clients
@@ -107,7 +137,8 @@ class HislipServer(StreamServer):
     async def start(self) -> None:
         """Start to listen. Raises an OSError if the port is in use or a file can't be read."""
         if self._certificate is not None and self._key is not None:
-            self._ssl_context = create_ssl_context(self._certificate, self._key)
+            context = create_ssl_context(self._certificate, self._key)
+            self._security = self._security._replace(ssl_context=context)
         await super().start()
 
     @override
@@ -150,8 +181,10 @@ class HislipServer(StreamServer):
         if len(self._clients) >= self._max_clients:
             raise HislipError(FatalErrorCode.TOO_MANY_CLIENTS, "Too many clients")
         version = min(message.parameter >> 16, PROTOCOL_VERSION)
-        ssl_context = self._ssl_context if version >= _FIRST_SECURE_VERSION else None
-        if self._requires_encryption and ssl_context is None:
+        security = self._security
+        if version < _FIRST_SECURE_VERSION:
+            security = security._replace(ssl_context=None)
+        if security.requires_encryption and security.ssl_context is None:
             raise HislipError(
                 FatalErrorCode.SECURE_CONNECTION_FAILED,
                 "Encryption is required, and needs HiSLIP 2.0",
@@ -160,14 +193,7 @@ class HislipServer(StreamServer):
         while session_id in self._clients:
             session_id = secrets.randbelow(1 << 16)
         lock = self._locks.setdefault(instrument, InstrumentLock())
-        client = _Client(
-            Session(instrument),
-            lock,
-            channel,
-            self._max_message_length,
-            ssl_context,
-            self._requires_encryption,
-        )
+        client = _Client(Session(instrument), lock, channel, self._max_message_length, security)
         self._clients[session_id] = client
         try:
             response = Message(
@@ -202,8 +228,7 @@ class _Client:
         lock: InstrumentLock,
         channel: Channel,
         max_message_length: int,
-        ssl_context: ssl.SSLContext | None,
-        requires_encryption: bool,
+        security: _Security,
     ) -> None:
         self._session = session
         self._status = session.status
@@ -223,10 +248,12 @@ class _Client:
         self._last_answer_id = _BEFORE_FIRST_ID
         self._is_closed = False
 
-        self._ssl_context = ssl_context
-        self._requires_encryption = requires_encryption
+        self._security = security
         # The message that must come next on the synchronous channel to switch the encryption
         self._expected_switch: MessageType | None = None
+        # The login that is not finished
+        self._login: Mechanism | None = None
+        self._is_logged_in = False
 
         # In the synchronized mode, a client reads each answer before it sends the next message. In
         # the overlapped mode, it can send several and read the answers later. The client chooses
@@ -249,7 +276,7 @@ class _Client:
     def mode(self) -> int:
         """The control code that tells the client how the connection works."""
         mode = _OVERLAPPED if self._is_overlapped else 0
-        return mode | _ENCRYPTION_IS_REQUIRED if self._requires_encryption else mode
+        return mode | _ENCRYPTION_IS_REQUIRED if self._security.requires_encryption else mode
 
     async def serve_synchronous(self) -> None:
         """Run until the client closes the connection and all its commands have ended."""
@@ -305,7 +332,7 @@ class _Client:
             raise HislipError(
                 FatalErrorCode.CHANNELS_NOT_ESTABLISHED, "The asynchronous channel is missing"
             )
-        self._check_encryption(self._synchronous, message)
+        self._check_access(self._synchronous, message)
         if self._expected_switch and message.type not in (self._expected_switch, *_ERRORS):
             raise HislipError(
                 FatalErrorCode.SECURE_CONNECTION_FAILED,
@@ -326,18 +353,71 @@ class _Client:
                 self._last_id = None
                 self._is_overlapped = bool(message.control_code & _OVERLAPPED)
                 self._next_answer_id = _FIRST_ID
-            case MessageType.START_TLS if self._expected_switch and self._ssl_context:
+            case MessageType.START_TLS if self._expected_switch and self._security.ssl_context:
                 self._expected_switch = None
-                await self._synchronous.start_tls(self._ssl_context)
+                await self._synchronous.start_tls(self._security.ssl_context)
                 return
             case MessageType.END_TLS if self._expected_switch:
                 self._expected_switch = None
                 await self._synchronous.end_tls()
+                self._log_out()
+                return
+            case (
+                MessageType.GET_SASL_MECHANISM_LIST
+                | MessageType.AUTHENTICATION_START
+                | MessageType.AUTHENTICATION_EXCHANGE
+            ) if self._synchronous.is_encrypted:
+                await self._send(self._synchronous, await self._receive_login(message))
                 return
             case _:
                 _handle_other(message)
                 return
         await self._queue.put(_Entry(self._clears, message))
+
+    def _log_out(self) -> None:
+        self._login = None
+        self._is_logged_in = False
+        self._session.user = None
+
+    async def _receive_login(self, message: Message) -> Message | None:
+        """Handle a message of the login, and return the answer to it."""
+        if self._is_clearing or self._completed_id != self._last_id:
+            raise HislipError(
+                FatalErrorCode.SECURE_CONNECTION_FAILED, "The last command is not finished"
+            )
+        mechanisms: dict[str, Mechanism] = {}
+        if self._security.check_password is not None:
+            mechanisms["PLAIN"] = Plain(self._security.check_password)
+        if not self._security.requires_login:
+            mechanisms["ANONYMOUS"] = Anonymous()
+        if message.type is MessageType.GET_SASL_MECHANISM_LIST:
+            # The best one comes first
+            names = " ".join(mechanisms).encode("ascii")
+            return Message(MessageType.GET_SASL_MECHANISM_LIST_RESPONSE, payload=names)
+        if message.type is MessageType.AUTHENTICATION_START:
+            self._log_out()
+            self._login = mechanisms.get(message.payload.decode("latin-1"))
+            if self._login is None:
+                raise HislipError(ErrorCode.AUTHENTICATION_FAILED, "Unknown login mechanism")
+            return None
+        login, self._login = self._login, None
+        if login is None:
+            raise HislipError(
+                FatalErrorCode.SECURE_CONNECTION_FAILED, "AuthenticationStart must come first"
+            )
+        try:
+            result = await login.answer(message.payload)
+        except LoginError as error:
+            await asyncio.sleep(_REFUSAL_DELAY)
+            text = str(error).encode("ascii")
+            return Message(MessageType.AUTHENTICATION_RESULT, 0, payload=text)
+        except ValueError as error:
+            raise HislipError(
+                FatalErrorCode.SECURE_CONNECTION_FAILED, "The login has a wrong format"
+            ) from error
+        self._session.user = result.user
+        self._is_logged_in = True
+        return Message(MessageType.AUTHENTICATION_RESULT, 1)
 
     async def _run_messages(self) -> None:
         program = bytearray()
@@ -450,8 +530,8 @@ class _Client:
             if not answer:
                 return
 
-    async def _send(self, channel: Channel | None, message: Message) -> None:
-        if channel is None:
+    async def _send(self, channel: Channel | None, message: Message | None) -> None:
+        if channel is None or message is None:
             return
         try:
             channel.write(bytes(message))
@@ -463,7 +543,7 @@ class _Client:
     async def serve_asynchronous(self, channel: Channel) -> None:
         """Answer on the asynchronous channel until one of the channels is closed."""
         self._asynchronous = channel
-        features = _CAN_ENCRYPT if self._ssl_context else 0
+        features = _CAN_ENCRYPT if self._security.ssl_context else 0
         await self._send(channel, Message(MessageType.ASYNC_INITIALIZE_RESPONSE, features))
         try:
             while True:
@@ -471,7 +551,7 @@ class _Client:
                     message = await read_message(channel, _MAX_ASYNC_PAYLOAD)
                     if message is None:
                         return
-                    self._check_encryption(channel, message)
+                    self._check_access(channel, message)
                     if message.type in (MessageType.ASYNC_START_TLS, MessageType.ASYNC_END_TLS):
                         await self._switch_encryption(channel, message)
                         continue
@@ -482,8 +562,7 @@ class _Client:
                         await self._send(channel, error.reply)
                         return
                     reply = error.reply
-                if reply is not None:
-                    await self._send(channel, reply)
+                await self._send(channel, reply)
         except asyncio.IncompleteReadError:
             return
         finally:
@@ -547,15 +626,19 @@ class _Client:
                 _handle_other(message)
                 return None
 
-    def _check_encryption(self, channel: Channel, message: Message) -> None:
-        if (
-            self._requires_encryption
-            and not channel.is_encrypted
-            and message.type not in _UNENCRYPTED
-        ):
+    def _check_access(self, channel: Channel, message: Message) -> None:
+        if self._security.requires_encryption and not channel.is_encrypted:
+            step = "encryption"
+            allowed: tuple[MessageType, ...] = _UNENCRYPTED
+        elif self._security.requires_login and not self._is_logged_in:
+            step = "login"
+            allowed = _BEFORE_LOGIN
+        else:
+            return
+        if message.type not in allowed:
             raise HislipError(
                 FatalErrorCode.SECURE_CONNECTION_FAILED,
-                f"{message.type.name} is not allowed before the encryption",
+                f"{message.type.name} is not allowed before the {step}",
             )
 
     async def _switch_encryption(self, channel: Channel, message: Message) -> None:
@@ -565,10 +648,10 @@ class _Client:
         starts = message.type is MessageType.ASYNC_START_TLS
         if starts:
             response_type = MessageType.ASYNC_START_TLS_RESPONSE
-            is_possible = self._ssl_context is not None and not channel.is_encrypted
+            is_possible = self._security.ssl_context is not None and not channel.is_encrypted
         else:
             response_type = MessageType.ASYNC_END_TLS_RESPONSE
-            is_possible = channel.is_encrypted and not self._requires_encryption
+            is_possible = channel.is_encrypted and not self._security.requires_encryption
         if not is_possible:
             result = _SWITCH_ERROR
         elif not self._is_idle(message.parameter, int.from_bytes(message.payload, "big")):
@@ -581,9 +664,9 @@ class _Client:
             return
         self._status.message_available = False
         if starts:
-            assert self._ssl_context is not None
+            assert self._security.ssl_context is not None
             self._expected_switch = MessageType.START_TLS
-            await channel.start_tls(self._ssl_context)
+            await channel.start_tls(self._security.ssl_context)
         else:
             self._expected_switch = MessageType.END_TLS
             await channel.end_tls()
