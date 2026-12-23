@@ -152,7 +152,7 @@ def test_valid(xml):
         ("<LXICommonConfiguration>", "not a valid XML"),
         ('<?xml version="1.0" encoding="unknown"?><a/>', "not a valid XML"),
         ("<LXICommonConfiguration/>", "must be LXICommonConfiguration of http"),
-        (common(attributes=""), "attribute of LXICommonConfiguration is missing"),
+        (common(attributes=""), "in LXICommonConfiguration is missing"),
         (common(attributes='HSMPresent="yes"'), "@HSMPresent: true or false is expected"),
         (common(attributes='HSMPresent="1" color="red"'), "has no attribute color"),
         (common(""), "at least one Interface"),
@@ -165,7 +165,7 @@ def test_valid(xml):
         (interface('<color xmlns=""/>'), "color is not allowed"),
         (interface('<HTTP operation="on"/>'), "HTTP/@operation: enable, disable or"),
         (interface('<HTTP port="http"/>'), "HTTP/@port: an integer is expected"),
-        (interface('<HTTP><Service name="API-Device"/></HTTP>'), "of Service is missing"),
+        (interface('<HTTP><Service name="API-Device"/></HTTP>'), "in Service is missing"),
         (
             common(
                 "<Interface/><ClientAuthentication><ClientCertAuthentication>"

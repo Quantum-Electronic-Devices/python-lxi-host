@@ -6,7 +6,8 @@ the schema of a document does not allow raises a DocumentError.
 
 import dataclasses
 import re
-from collections.abc import Callable
+from base64 import b64decode, b64encode
+from collections.abc import Callable, Sequence
 from typing import Any, ClassVar, NamedTuple, Self, dataclass_transform, override
 from xml.etree import ElementTree
 
@@ -16,7 +17,12 @@ _INTEGER = re.compile("[+-]?[0-9]+")
 
 
 class DocumentError(ValueError):
-    """A document that does not follow its schema. The text is meant for the client."""
+    """A document that is not valid. The text is meant for the client."""
+
+    title: str | None = None
+    """What kind of problem it is, in a few words."""
+    accepted: Sequence[str] = ()
+    """The values that would have been accepted, if this helps."""
 
 
 class Kind[T](NamedTuple):
@@ -51,6 +57,10 @@ BOOLEAN = Kind(_parse_boolean, lambda value: "true" if value else "false")
 INTEGER = Kind(_parse_integer, str)
 PORT = Kind(_parse_port, str)
 STRING: Kind[str] = Kind(str, str)
+BASE64 = Kind(
+    lambda content: b64decode("".join(content.split()), validate=True),
+    lambda data: b64encode(data).decode("ascii"),
+)
 
 
 class _Attribute(NamedTuple):
@@ -63,6 +73,8 @@ class _Child(NamedTuple):
     cls: "type[Element] | None"
     """None for an element that has only a text."""
     is_list: bool
+    kind: Kind[Any] = STRING
+    """How to read the text of an element without a class."""
 
 
 # These return Any, like dataclasses.field, so that they fit to the type of each field
@@ -86,7 +98,12 @@ def children(name: str, cls: "type[Element] | None" = None, *, default: tuple[()
     return dataclasses.field(default=default, metadata={_KEY: _Child(name, cls, True)})
 
 
-@dataclass_transform(frozen_default=True, field_specifiers=(attribute, child, children))
+def text(name: str, kind: Kind[Any], **options: Any) -> Any:
+    """A field that is a child element with only a text. It is required unless it has a default."""
+    return dataclasses.field(metadata={_KEY: _Child(name, None, False, kind)}, **options)
+
+
+@dataclass_transform(frozen_default=True, field_specifiers=(attribute, child, children, text))
 class Element:
     """The base class. The fields have the order that the schema wants.
 
@@ -117,7 +134,7 @@ class Element:
                 if isinstance(item, Element):
                     item.fill(ElementTree.SubElement(element, part.name))
                 elif item is not None:
-                    ElementTree.SubElement(element, part.name).text = item
+                    ElementTree.SubElement(element, part.name).text = part.kind.format(item)
 
     @classmethod
     def read(cls, element: ElementTree.Element, namespace: str) -> Self:
@@ -137,9 +154,7 @@ class Element:
             items = []
             while elements and elements[0].tag == f"{{{namespace}}}{part.name}":
                 item = elements.pop(0)
-                items.append(
-                    _read_text(item) if part.cls is None else part.cls.read(item, namespace)
-                )
+                items.append(part.cls.read(item, namespace) if part.cls else _read_text(item, part))
             if part.is_list:
                 values[name] = tuple(items)
             elif len(items) > 1:
@@ -150,7 +165,7 @@ class Element:
         try:
             result = cls(**values)
         except TypeError:
-            raise DocumentError(f"An attribute of {place} is missing") from None
+            raise DocumentError(f"Something in {place} is missing") from None
         result.check()
         return result
 
@@ -223,7 +238,7 @@ def _parse(kind: Kind[Any], text: str, place: str) -> Any:
         raise DocumentError(f"{place}: {error}") from None
 
 
-def _read_text(element: ElementTree.Element) -> str:
+def _read_text(element: ElementTree.Element, part: _Child) -> Any:
     if len(element) or element.attrib:
-        raise DocumentError(f"{element.tag.rpartition('}')[2]} can only contain text")
-    return element.text or ""
+        raise DocumentError(f"{part.name} can only contain text")
+    return _parse(part.kind, element.text or "", part.name)

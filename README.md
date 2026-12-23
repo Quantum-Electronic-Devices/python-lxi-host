@@ -119,6 +119,21 @@ app = WebApp(identify, settings=Settings())
 The settings are documents from `lxi_host.configuration`. Everyone can read them, without the users.
 Changes need HTTPS, and a password or key.
 
+The LXI API can also give the device a certificate from a certificate authority:
+
+```python
+from lxi_host.certificate_store import CertificateStore
+
+store = CertificateStore(
+    Path("certificates"),
+    Path("device.crt"),
+    Path("device.key"),
+    on_change=lambda: server.reload_certificate(),
+)
+app = WebApp(identify, settings=Settings(), certificates=store)
+server = WebServer(app, certificate=store.active_file, key=store.active_file)
+```
+
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
 is not part of this library.
 
