@@ -142,7 +142,7 @@ Python 3.12 or newer on Linux or Windows.
     ruff check
     ruff format --check
     mypy
-    pytest
+    pytest --cov
 
 `requirements-dev.txt` pins every library, with hashes, for development and CI. A program that uses
 this package should pin its libraries in the same way. After a change of the dependencies in
