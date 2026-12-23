@@ -2,6 +2,7 @@
 
 import asyncio
 import contextlib
+import re
 import socket
 import ssl
 from collections.abc import Callable, Iterator
@@ -10,8 +11,12 @@ from typing import Any
 
 import uvicorn
 
+from .app import Receive, Scope, Send, get_host
+
 DEFAULT_PORT = 443
+DEFAULT_REDIRECT_PORT = 80
 _CLOSE_TIMEOUT = 5
+_PORT = re.compile(r":\d+$", re.ASCII)
 
 
 class WebServer:
@@ -27,70 +32,75 @@ class WebServer:
         key: Path,
         host: str | None = None,
         port: int = DEFAULT_PORT,
+        *,
+        redirect_port: int | None = DEFAULT_REDIRECT_PORT,
     ) -> None:
         """The certificate and its private key are PEM files.
 
-        Without a host, the server listens on all interfaces. Port 0 picks a free port.
+        Without a host, the server listens on all interfaces. Port 0 picks a free port. Clients
+        that use HTTP on the redirect port are sent to HTTPS. None turns this off.
         """
         self._app = app
         self._certificate = certificate
         self._key = key
         self._host = host
         self._port = port
-        self._sockets: list[socket.socket] = []
+        self._redirect_port = redirect_port
         self._server: _Server | None = None
-        self._task: asyncio.Task[None] | None = None
+        self._redirect_server: _Server | None = None
 
     @property
     def port(self) -> int:
         """The port that the server listens on."""
-        return self._sockets[0].getsockname()[1] if self._sockets else self._port
+        return self._port if self._server is None else self._server.port
+
+    @property
+    def redirect_port(self) -> int | None:
+        """The port that sends clients to HTTPS, or None."""
+        return self._redirect_port if self._redirect_server is None else self._redirect_server.port
 
     async def start(self) -> None:
         """Start to listen.
 
-        Raises an OSError if the port is in use or not permitted, or a file can't be read.
+        Raises an OSError if a port is in use or not permitted, or a file can't be read.
         """
-        if self._task is not None:
+        if self._server is not None:
             raise RuntimeError("The server is already running")
-        config = uvicorn.Config(
-            self._app,
-            ssl_context_factory=lambda config, default: self._create_ssl_context(),
-            # The program decides about its logs
-            log_config=None,
-            access_log=False,
-            # Nobody else may say where a request comes from
-            proxy_headers=False,
-            server_header=False,
-            timeout_graceful_shutdown=_CLOSE_TIMEOUT,
+        config = _config(
+            self._app, ssl_context_factory=lambda config, _: self._create_ssl_context()
         )
         config.load()
-        self._sockets = await self._listen()
-        self._server = _Server(config)
-        self._task = asyncio.create_task(self._server.run_until_closed(self._sockets))
-        await self._server.is_decided.wait()
-        if not self._server.started:
-            try:
-                await self._task
-            finally:
-                self._forget()
+        try:
+            self._server = _Server(config, await _listen(self._host, self._port))
+            if self._redirect_port is not None:
+                sockets = await _listen(self._host, self._redirect_port)
+                self._redirect_server = _Server(_config(self._redirect), sockets)
+                await self._redirect_server.start()
+            await self._server.start()
+        except BaseException:
+            await self.close()
+            raise
 
     async def close(self) -> None:
         """Stop to listen, finish the requests that are running and end all connections."""
-        if self._task is None or self._server is None:
-            return
-        self._server.should_exit = True
-        try:
-            await self._task
-        finally:
-            self._forget()
+        servers = [server for server in (self._redirect_server, self._server) if server]
+        self._redirect_server = self._server = None
+        await asyncio.gather(*(server.close() for server in servers))
 
-    def _forget(self) -> None:
-        for sock in self._sockets:
-            sock.close()
-        self._sockets = []
-        self._server = None
-        self._task = None
+    async def _redirect(self, scope: Scope, receive: Receive, send: Send) -> None:
+        """Send a client from HTTP to the same address with HTTPS."""
+        host = get_host(scope)
+        headers = [(b"content-length", b"0")]
+        if host is not None:
+            port = "" if self.port == DEFAULT_PORT else f":{self.port}"
+            url = f"https://{_PORT.sub('', host)}{port}".encode("ascii") + scope["raw_path"]
+            if scope["query_string"]:
+                url += b"?" + scope["query_string"]
+            headers.append((b"location", url))
+        # Not a permanent redirect, because browsers would remember it even if HTTPS is given up
+        status = 400 if host is None else 307
+        await send({"type": "http.response.start", "status": status, "headers": headers})
+        await send({"type": "http.response.body"})
 
     def _create_ssl_context(self) -> ssl.SSLContext:
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
@@ -99,38 +109,71 @@ class WebServer:
         context.load_cert_chain(self._certificate, self._key)
         return context
 
-    async def _listen(self) -> list[socket.socket]:
-        """Open the port here, because uvicorn would end the program if it is in use."""
-        listener = await asyncio.get_running_loop().create_server(
-            asyncio.Protocol, self._host, self._port, start_serving=False
-        )
-        try:
-            return [socket.fromfd(s.fileno(), s.family, s.type) for s in listener.sockets]
-        finally:
-            listener.close()
+
+def _config(app: Callable[..., Any], **options: Any) -> uvicorn.Config:
+    return uvicorn.Config(
+        app,
+        interface="asgi3",
+        # The program decides about its logs
+        log_config=None,
+        access_log=False,
+        # Nobody else may say where a request comes from
+        proxy_headers=False,
+        server_header=False,
+        timeout_graceful_shutdown=_CLOSE_TIMEOUT,
+        **options,
+    )
+
+
+async def _listen(host: str | None, port: int) -> list[socket.socket]:
+    """Open the port here, because uvicorn would end the program if it is in use."""
+    listener = await asyncio.get_running_loop().create_server(
+        asyncio.Protocol, host, port, start_serving=False
+    )
+    try:
+        return [socket.fromfd(s.fileno(), s.family, s.type) for s in listener.sockets]
+    finally:
+        listener.close()
 
 
 class _Server(uvicorn.Server):
     """A uvicorn server that is a part of a program, instead of the program itself."""
 
-    def __init__(self, config: uvicorn.Config) -> None:
+    def __init__(self, config: uvicorn.Config, sockets: list[socket.socket]) -> None:
         super().__init__(config)
-        self.is_decided = asyncio.Event()
-        """Set once the server has started, or can't start."""
-
-    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
-        await super().startup(sockets)
-        self.is_decided.set()
+        self.port: int = sockets[0].getsockname()[1]
+        self._sockets = sockets
+        self._task: asyncio.Task[None] | None = None
+        # Set once the server has started, or can't start
+        self._is_decided = asyncio.Event()
 
     @contextlib.contextmanager
     def capture_signals(self) -> Iterator[None]:
         """Leave signals such as Ctrl+C to the program."""
         yield
 
-    async def run_until_closed(self, sockets: list[socket.socket]) -> None:
+    async def startup(self, sockets: list[socket.socket] | None = None) -> None:
+        await super().startup(sockets)
+        self._is_decided.set()
+
+    async def start(self) -> None:
+        self._task = asyncio.create_task(self._run())
+        await self._is_decided.wait()
+        if not self.started:
+            task, self._task = self._task, None
+            await task
+
+    async def close(self) -> None:
+        self.should_exit = True
+        if self._task is not None:
+            await self._task
+        for sock in self._sockets:
+            sock.close()
+
+    async def _run(self) -> None:
         try:
-            await self.serve(sockets)
+            await self.serve(self._sockets)
         except SystemExit as error:
             raise RuntimeError("The web application could not start") from error
         finally:
-            self.is_decided.set()
+            self._is_decided.set()
