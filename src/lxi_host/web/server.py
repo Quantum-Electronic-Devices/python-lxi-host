@@ -34,11 +34,15 @@ class WebServer:
         port: int = DEFAULT_PORT,
         *,
         redirect_port: int | None = DEFAULT_REDIRECT_PORT,
+        http2: bool = False,
     ) -> None:
         """The certificate and its private key are PEM files.
 
         Without a host, the server listens on all interfaces. Port 0 picks a free port. Clients
         that use HTTP on the redirect port are sent to HTTPS. None turns this off.
+
+        HTTP/2 needs the extra "http2", which is zttp. Its authors call it experimental and not
+        ready for production. It then also handles the clients that use HTTP/1.1.
         """
         self._app = app
         self._certificate = certificate
@@ -46,6 +50,7 @@ class WebServer:
         self._host = host
         self._port = port
         self._redirect_port = redirect_port
+        self._http2 = http2
         self._server: _Server | None = None
         self._redirect_server: _Server | None = None
 
@@ -66,15 +71,16 @@ class WebServer:
         """
         if self._server is not None:
             raise RuntimeError("The server is already running")
+        options = {"http": "zttp", "http2": True} if self._http2 else {"http": "h11"}
         config = _config(
-            self._app, ssl_context_factory=lambda config, _: self._create_ssl_context()
+            self._app, ssl_context_factory=lambda config, _: self._create_ssl_context(), **options
         )
         config.load()
         try:
             self._server = _Server(config, await _listen(self._host, self._port))
             if self._redirect_port is not None:
                 sockets = await _listen(self._host, self._redirect_port)
-                self._redirect_server = _Server(_config(self._redirect), sockets)
+                self._redirect_server = _Server(_config(self._redirect, http="h11"), sockets)
                 await self._redirect_server.start()
             await self._server.start()
         except BaseException:
@@ -107,6 +113,7 @@ class WebServer:
         # LXI Device Specification 1.6.2, chapter 9.1
         context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(self._certificate, self._key)
+        context.set_alpn_protocols(["h2", "http/1.1"] if self._http2 else ["http/1.1"])
         return context
 
 
