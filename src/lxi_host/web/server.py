@@ -51,6 +51,7 @@ class WebServer:
         self._port = port
         self._redirect_port = redirect_port
         self._http2 = http2
+        self._ssl_context: ssl.SSLContext | None = None
         self._server: _Server | None = None
         self._redirect_server: _Server | None = None
 
@@ -72,9 +73,9 @@ class WebServer:
         if self._server is not None:
             raise RuntimeError("The server is already running")
         options = {"http": "zttp", "http2": True} if self._http2 else {"http": "h11"}
-        config = _config(
-            self._app, ssl_context_factory=lambda config, _: self._create_ssl_context(), **options
-        )
+        context = self._ssl_context = self._create_ssl_context()
+        context.sni_callback = self._use_newest_context
+        config = _config(self._app, ssl_context_factory=lambda *_: context, **options)
         config.load()
         try:
             self._server = _Server(config, await _listen(self._host, self._port))
@@ -86,6 +87,21 @@ class WebServer:
         except BaseException:
             await self.close()
             raise
+
+    def reload_certificate(self) -> None:
+        """Read the two files again, and use them for new connections.
+
+        Raises an OSError if this is not possible. Then the server keeps the old certificate.
+        """
+        self._ssl_context = self._create_ssl_context()
+
+    def _use_newest_context(
+        self, connection: ssl.SSLObject | ssl.SSLSocket, name: str | None, context: ssl.SSLContext
+    ) -> None:
+        # Python calls this at the start of each connection. The server itself can't be given
+        # another context while it runs.
+        assert self._ssl_context is not None
+        connection.context = self._ssl_context
 
     async def close(self) -> None:
         """Stop to listen, finish the requests that are running and end all connections."""
