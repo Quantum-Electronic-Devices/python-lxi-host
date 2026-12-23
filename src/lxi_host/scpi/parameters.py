@@ -91,13 +91,17 @@ class Number:
         return value
 
     def _read(self, sign: str, mantissa: str, exponent: str, suffix: str) -> float:
-        if len(mantissa.replace(".", "").lstrip("0")) > _MAX_DIGITS:
+        # Without the leading zeros, because int() and some versions of Decimal refuse long numbers
+        whole, _, fraction = mantissa.partition(".")
+        digits = (whole + fraction).lstrip("0") or "0"
+        if len(digits) > _MAX_DIGITS:
             raise ScpiError(-124)
-        # Not int(), because it refuses very long numbers
-        if abs(Decimal(exponent)) > _MAX_EXPONENT:
+        power = exponent.lstrip("+-").lstrip("0") or "0"
+        if len(power) > len(str(_MAX_EXPONENT)) or int(power) > _MAX_EXPONENT:
             raise ScpiError(-123, exponent)
+        shift = (-int(power) if exponent.startswith("-") else int(power)) - len(fraction)
         # Decimal gives exactly 0.02 for 20 mW, and float could give a neighbour of it
-        return float(Decimal(f"{sign}{mantissa}E{exponent}") * self._multiplier(suffix))
+        return float(Decimal(f"{sign}{digits}E{shift}") * self._multiplier(suffix))
 
     def _named_value(self, text: str) -> float:
         names = {
