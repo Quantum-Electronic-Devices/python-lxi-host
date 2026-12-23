@@ -169,7 +169,21 @@ those others, and `require_encryption=True` only those without encryption.
 A HiSLIP client can lock an instrument. This keeps out the other clients of the same server, but not
 those of a `TcpServer`.
 
-A command that is running is never cut off by its client, neither by a lost connection nor by a HiSLIP
+`Vxi11Server` is for older clients that use VXI-11, with addresses such as
+`TCPIP::192.168.1.2::inst0::INSTR`:
+
+```python
+from lxi_host.vxi11 import Vxi11Server
+
+server = Vxi11Server({"inst0": instrument})
+await server.start()
+```
+
+Its clients find the port with the port mapper on port 111, which the server brings along. On Linux,
+the program needs the right to use this port, and `rpcbind` must not be running. VXI-11 has neither
+encryption nor a login. Its locks keep out only other VXI-11 clients.
+
+A command that is running is never cut off by its client, neither by a lost connection nor by a
 device clear. A device clear only drops the commands that have not started yet.
 
 ## Development
