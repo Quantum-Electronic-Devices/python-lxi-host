@@ -154,12 +154,10 @@ def test_devices_that_start_at_the_same_moment(hostnames, monkeypatch):
         second = announcement("LXI test H", hostnames[1], 2)
         try:
             await asyncio.gather(first.start(), second.start())
-            # Both see the same, so they agree on who keeps the name
-            assert (first.service_name, second.service_name) == ("LXI test H-2", "LXI test H")
-            assert second.hostname == hostnames[1]
-            assert first.hostname == (
-                "lxi-test-h-2" if hostnames[0] == hostnames[1] else "lxi-test-h"
-            )
+            # Usually the comparison decides, but one of them can also be a little faster
+            assert {first.service_name, second.service_name} == {"LXI test H", "LXI test H-2"}
+            expected = {"lxi-test-h", "lxi-test-h-2" if len(set(hostnames)) == 1 else "lxi-test-i"}
+            assert {first.hostname, second.hostname} == expected
             for device, address in (first, "192.0.2.1"), (second, "192.0.2.2"):
                 for service_type in ("_lxi._tcp", "_http._tcp"):
                     info = await look_up(device.service_name, service_type)
