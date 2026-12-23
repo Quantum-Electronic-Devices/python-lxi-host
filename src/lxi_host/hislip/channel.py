@@ -40,6 +40,11 @@ class Channel:
             return None
         return self._tls.get_channel_binding("tls-unique")
 
+    @property
+    def tls(self) -> ssl.SSLObject | None:
+        """The TLS connection, or None if there is none."""
+        return self._tls
+
     async def start_tls(self, context: ssl.SSLContext) -> None:
         """Encrypt everything from now on. Raises an OSError if this fails."""
         self._held = []

@@ -11,10 +11,11 @@ from typing import NamedTuple, override
 
 from .._server import StreamServer
 from .._tls import create_ssl_context, end_point_binding
+from ..client_certificates import ClientCertificates
 from ..scpi import Instrument, ScpiError, Session
 from .channel import Channel
 from .lock import InstrumentLock, LockResult, Signal
-from .login import Anonymous, LoginError, Mechanism, PasswordCheck, Plain
+from .login import Anonymous, External, LoginError, Mechanism, PasswordCheck, Plain
 from .messages import (
     ErrorCode,
     FatalErrorCode,
@@ -86,6 +87,7 @@ class _Security(NamedTuple):
     requires_login: bool
     check_password: PasswordCheck | None
     find_scram_keys: ScramKeyLookup | None
+    client_certificates: ClientCertificates | None
     end_point_binding: bytes = b""
 
 
@@ -110,6 +112,7 @@ class HislipServer(StreamServer):
         require_encryption: bool = False,
         check_password: PasswordCheck | None = None,
         find_scram_keys: ScramKeyLookup | None = None,
+        client_certificates: ClientCertificates | None = None,
         require_login: bool = False,
     ) -> None:
         """Without a host, the server listens on all interfaces. Port 0 picks a free port.
@@ -117,7 +120,8 @@ class HislipServer(StreamServer):
         With a certificate and its private key, which are PEM files, clients can encrypt the
         connection. If encryption is required, clients without it can't do anything.
 
-        With a password check or SCRAM keys, clients can log in once the connection is encrypted.
+        With a password check, SCRAM keys or client certificates, clients can log in once the
+        connection is encrypted.
         If the login is required, encryption is too. Otherwise, commands of other clients get None
         as the user. With SCRAM, the password never leaves the client.
         """
@@ -126,11 +130,11 @@ class HislipServer(StreamServer):
             raise ValueError("The certificate and its key belong together")
         if require_encryption and certificate is None:
             raise ValueError("Encryption needs a certificate")
-        has_login = check_password is not None or find_scram_keys is not None
+        has_login = any((check_password, find_scram_keys, client_certificates))
         if has_login and certificate is None:
             raise ValueError("A login needs encryption, and with it a certificate")
         if require_login and not has_login:
-            raise ValueError("A login needs a password check or SCRAM keys")
+            raise ValueError("A login needs a password check, SCRAM keys or client certificates")
         self._certificate = certificate
         self._key = key
         self._security = _Security(
@@ -139,6 +143,7 @@ class HislipServer(StreamServer):
             require_login,
             check_password,
             find_scram_keys,
+            client_certificates,
         )
         self._instruments = instruments
         self._max_message_length = max_message_length
@@ -156,14 +161,18 @@ class HislipServer(StreamServer):
         await super().start()
 
     def reload_certificate(self) -> None:
-        """Read the two files again, and use them for clients that connect from now on.
+        """Read all certificate files again, and use them for clients that connect from now on.
 
         Raises an OSError if this is not possible. Then the server keeps the old certificate.
         """
         if self._certificate is None or self._key is None:
             raise RuntimeError("The server has no certificate")
+        context = create_ssl_context(self._certificate, self._key)
+        if (client_certificates := self._security.client_certificates) is not None:
+            # There are other ways to log in, so this one is never required
+            client_certificates.add_to(context, are_required=False)
         self._security = self._security._replace(
-            ssl_context=create_ssl_context(self._certificate, self._key),
+            ssl_context=context,
             end_point_binding=end_point_binding(self._certificate),
         )
 
@@ -416,6 +425,9 @@ class _Client:
                 FatalErrorCode.SECURE_CONNECTION_FAILED, "The last command is not finished"
             )
         mechanisms: dict[str, Mechanism] = {}
+        certificates, tls = self._security.client_certificates, self._synchronous.tls
+        if certificates is not None and tls is not None and tls.getpeercert(True) is not None:
+            mechanisms["EXTERNAL"] = External(certificates, tls)
         if (find_keys := self._security.find_scram_keys) is not None:
             bindings = {"tls-server-end-point": self._security.end_point_binding}
             if (tls_unique := self._synchronous.tls_unique) is not None:
