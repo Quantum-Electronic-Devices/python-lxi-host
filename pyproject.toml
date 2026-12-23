@@ -21,6 +21,8 @@ classifiers = [
 Repository = "https://github.com/Quantum-Electronic-Devices/python-lxi-host"
 
 [dependency-groups]
+# After a change here or in dependencies, update requirements-dev.txt (see README.md)
+build = ["setuptools>=77"]
 lint = ["ruff~=0.14"]
 test = ["pytest~=9.0", "xmlschema~=4.0"]
 
