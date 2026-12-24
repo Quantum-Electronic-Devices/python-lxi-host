@@ -75,7 +75,7 @@ class Session:
         values = command.parse(unit.parameters, self.format)
         context = Context(self.instrument, self.user, self.status, suffixes, self.format)
         if command.pattern == "*RST":
-            self.status.pending.drop_request()
+            self.status.reset()
             self.format.reset()
         if command.is_background:
             self.status.pending.start(self._run_in_background(command, context, values))

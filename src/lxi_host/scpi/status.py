@@ -10,9 +10,9 @@ from collections.abc import Callable
 from enum import IntFlag
 from typing import TYPE_CHECKING
 
-from .errors import ErrorQueue, ScpiError
+from .errors import MAX_NUMBER, MIN_NUMBER, ErrorQueue, ScpiError
 from .operations import PendingOperations
-from .parameters import Number
+from .parameters import Choice, Number, Word
 
 if TYPE_CHECKING:
     from .instrument import Context, Instrument
@@ -88,6 +88,8 @@ _EVENT_OF_HUNDRED = {
 
 # Bit 15 is always 0
 _ALL_CONDITIONS = 0x7FFF
+_DEFAULT_FORMAT = Word("ASCii")
+_REGISTER_FORMATS = {"ASCii": "{}", "BINary": "#B{:b}", "HEXadecimal": "#H{:X}", "OCTal": "#Q{:o}"}
 
 
 class Conditions:
@@ -127,6 +129,8 @@ class ConditionEvents:
         self.conditions = conditions
         self._on_change = on_change
         self.events = 0
+        self.mapped_errors: dict[int, int] = {}
+        """The bit that each of these errors sets."""
         self.preset()
         conditions.add_register(self)
 
@@ -139,6 +143,10 @@ class ConditionEvents:
         self.events |= value & ~previous & self.positive_transition
         self.events |= previous & ~value & self.negative_transition
         self._on_change()
+
+    def note_error(self, number: int) -> None:
+        """Set the bit that the client has chosen for this error, if there is one."""
+        self.events |= self.mapped_errors.get(number, 0) & self.positive_transition
 
     def read_events(self) -> int:
         """Return the events and clear them."""
@@ -157,6 +165,8 @@ class Status:
         self.events = Event.POWER_ON
         self.event_enable = 0
         self.pending = PendingOperations(self._note_completion)
+        self.register_format = _DEFAULT_FORMAT
+        """How the client wants to get the values of the registers."""
         self.service_request_enable = 0
         self.on_service_request: Callable[[], None] | None = None
         """Called when the client should look at its status byte. A server sets it."""
@@ -204,11 +214,17 @@ class Status:
     def _note_error(self, error: ScpiError) -> None:
         # The positive numbers belong to the instrument
         self.events |= _EVENT_OF_HUNDRED.get(-error.number // 100, Event.DEVICE_ERROR)
+        self.operation.note_error(error.number)
+        self.questionable.note_error(error.number)
         self.update()
 
     def _note_completion(self) -> None:
         # The queue passes it on to the event register
         self.errors.push(ScpiError(-800))
+
+    def format(self, value: int) -> str:
+        """Return the value of a register the way that the client wants it."""
+        return _REGISTER_FORMATS[self.register_format].format(int(value))
 
     @property
     def byte(self) -> int:
@@ -237,6 +253,11 @@ class Status:
         events, self.events = self.events, Event(0)
         return int(events)
 
+    def reset(self) -> None:
+        """Undo what *RST has to undo. The registers themselves are kept."""
+        self.register_format = _DEFAULT_FORMAT
+        self.pending.drop_request()
+
     def clear(self) -> None:
         self.errors.clear()
         self.pending.drop_request()
@@ -260,28 +281,42 @@ class _RegisterValue:
         return value
 
 
+def _add_register_query(
+    instrument: "Instrument", pattern: str, read: Callable[["Context"], int]
+) -> None:
+    @instrument.command(pattern)
+    async def query(context: "Context") -> str:
+        return context.status.format(read(context))
+
+
 def _add_condition_commands(
     instrument: "Instrument", name: str, get: Callable[["Context"], ConditionEvents]
 ) -> None:
     """Add the commands of the operation or of the questionable status."""
 
-    @instrument.command(f"STATus:{name}[:EVENt]?")
-    async def events(context: "Context") -> int:
-        return get(context).read_events()
-
-    @instrument.command(f"STATus:{name}:CONDition?")
-    async def condition(context: "Context") -> int:
-        return get(context).conditions.value
+    _add_register_query(
+        instrument, f"STATus:{name}[:EVENt]?", lambda context: get(context).read_events()
+    )
+    _add_register_query(
+        instrument, f"STATus:{name}:CONDition?", lambda context: get(context).conditions.value
+    )
 
     def add_mask(mnemonic: str, attribute: str) -> None:
         @instrument.command(f"STATus:{name}:{mnemonic}", _RegisterValue(0xFFFF))
         async def set_mask(context: "Context", value: int) -> None:
             setattr(get(context), attribute, value & _ALL_CONDITIONS)
 
-        @instrument.command(f"STATus:{name}:{mnemonic}?")
-        async def mask(context: "Context") -> int:
-            value: int = getattr(get(context), attribute)
-            return value
+        _add_register_query(
+            instrument,
+            f"STATus:{name}:{mnemonic}?",
+            lambda context: getattr(get(context), attribute),
+        )
+
+    @instrument.command(
+        f"STATus:{name}:MAP", _RegisterValue(14), Number(minimum=MIN_NUMBER, maximum=MAX_NUMBER)
+    )
+    async def map_error(context: "Context", bit: int, error: float) -> None:
+        get(context).mapped_errors[round(error)] = 1 << bit
 
     add_mask("ENABle", "enable")
     add_mask("PTRansition", "positive_transition")
@@ -293,6 +328,19 @@ def add_status_commands(instrument: "Instrument") -> None:
 
     _add_condition_commands(instrument, "OPERation", lambda context: context.status.operation)
     _add_condition_commands(instrument, "QUEStionable", lambda context: context.status.questionable)
+
+    _add_register_query(instrument, "*ESE?", lambda context: context.status.event_enable)
+    _add_register_query(instrument, "*ESR?", lambda context: context.status.read_events())
+    _add_register_query(instrument, "*SRE?", lambda context: context.status.service_request_enable)
+    _add_register_query(instrument, "*STB?", lambda context: context.status.byte)
+
+    @instrument.command("FORMat:SREGister", Choice(*_REGISTER_FORMATS))
+    async def set_register_format(context: "Context", name: Word) -> None:
+        context.status.register_format = name
+
+    @instrument.command("FORMat:SREGister?")
+    async def register_format(context: "Context") -> Word:
+        return context.status.register_format
 
     @instrument.command("STATus:PRESet")
     async def preset(context: "Context") -> None:
@@ -308,26 +356,10 @@ def add_status_commands(instrument: "Instrument") -> None:
     async def set_event_enable(context: "Context", value: int) -> None:
         context.status.event_enable = value
 
-    @instrument.command("*ESE?")
-    async def event_enable(context: "Context") -> int:
-        return context.status.event_enable
-
-    @instrument.command("*ESR?")
-    async def events(context: "Context") -> int:
-        return context.status.read_events()
-
     @instrument.command("*SRE", _RegisterValue(0xFF))
     async def set_service_request_enable(context: "Context", value: int) -> None:
         # The bit of the master summary itself can't be enabled
         context.status.service_request_enable = value & 0b1011_1111
-
-    @instrument.command("*SRE?")
-    async def service_request_enable(context: "Context") -> int:
-        return context.status.service_request_enable
-
-    @instrument.command("*STB?")
-    async def status_byte(context: "Context") -> int:
-        return context.status.byte
 
     @instrument.command("*OPC")
     async def note_completion(context: "Context") -> None:
