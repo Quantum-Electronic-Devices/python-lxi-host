@@ -366,6 +366,17 @@ model = TriggerModel(instrument, hardware.measure, sources=["EXTernal"])
 model.notify("EXTernal")  # the hardware has seen a trigger
 ```
 
+Commands with `protected=True` need a password, which the client sends with `SYSTem:PASSword "secret"`:
+
+```python
+instrument.add_password_commands(check_password)
+
+
+@instrument.command("CALibration:OFFSet", Number("V"), protected=True)
+async def set_offset(context, offset):
+    await hardware.set_offset(offset)
+```
+
 Binary data is a `Block` as a parameter, and `bytes` as an answer. Clients send it as `#15Hello`, where 5
 is the length and 1 the number of digits in it.
 

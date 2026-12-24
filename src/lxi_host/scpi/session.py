@@ -77,6 +77,7 @@ class Session:
         command, suffixes = self.instrument.find(unit.header)
         if self.instrument.lock_owner not in (None, self.status) and not command.ignores_lock:
             raise ScpiError(-203, "another client has locked the instrument")
+        self.instrument.check_access(command, self.status)
         if command.is_query and unit.parameters and not command.parameters:
             return format_value(self.instrument.find_limits(unit.header, unit.parameters))
         context = Context(self.instrument, self.user, self.status, suffixes, self.format)

@@ -52,6 +52,7 @@ def add_memory_commands(
         context = replace(context, format=NumberFormat())
         for header in headers:
             query, suffixes = instrument.find(f"{header}?")
+            instrument.check_access(query, context.status)
             value = await query.handler(replace(context, suffixes=suffixes))
             settings.append(f"{header} {format_value(value)}")
         return ";".join(settings)
@@ -72,6 +73,7 @@ def add_memory_commands(
         for unit in parse(memories[memory]):
             try:
                 command, suffixes = instrument.find(unit.header)
+                instrument.check_access(command, context.status)
                 values = command.parse(unit.parameters, context.format)
                 await command.handler(replace(context, suffixes=suffixes), *values)
             except ScpiError as error:
