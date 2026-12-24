@@ -196,12 +196,12 @@ def format_value(value: Any) -> str:
         return str(int(value))
     if isinstance(value, int):
         return str(value)
-    if isinstance(value, float):
+    if isinstance(value, (float, Decimal)):
         if math.isnan(value):
             return "9.91E+37"
         if math.isinf(value):
             return "9.9E+37" if value > 0 else "-9.9E+37"
-        mantissa, *exponent = repr(value).upper().split("E")
+        mantissa, *exponent = str(value).upper().split("E")
         if exponent and "." not in mantissa:
             mantissa += ".0"
         return "E".join([mantissa, *exponent])
