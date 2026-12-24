@@ -88,7 +88,8 @@ Linux only lets programs with the right to do so listen on ports below 1024.
 
 LXI requires an indicator that shows which device belongs to the page, for example a light.
 `WebApp(identify, set_indicator=blink)` adds a button for it, and calls `await blink(True)` or
-`await blink(False)`.
+`await blink(False)`. If something else can turn the indicator on or off too, for example a SCPI
+command, add `get_indicator=is_blinking`. The page then shows what `await is_blinking()` returns.
 
 A page for the network settings is required too. The library provides the page and its password, and
 the program reads and changes the settings of the system:

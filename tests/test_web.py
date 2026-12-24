@@ -211,6 +211,36 @@ def test_indicator(indicator):
     assert states == [True, False, True]
 
 
+def test_indicator_that_something_else_changes():
+    is_on = False
+
+    async def set_indicator(value):
+        nonlocal is_on
+        is_on = value
+
+    async def get_indicator():
+        return is_on
+
+    def read_state():
+        page = request(app, "/lxi")[2].decode()
+        return re.search(r"The indicator on the device is (\w+)\.", page)[1]
+
+    app = WebApp(device, set_indicator=set_indicator, get_indicator=get_indicator)
+    assert read_state() == "off"
+    assert send_form(app, b"indicator=on")[0] == 303
+    assert read_state() == "on"
+    is_on = False
+    assert read_state() == "off"
+
+
+def test_indicator_that_can_only_be_read():
+    async def get_indicator():
+        """Never called."""
+
+    with pytest.raises(ValueError, match="set the indicator"):
+        WebApp(device, get_indicator=get_indicator)
+
+
 def test_no_indicator():
     app = WebApp(device)
     assert "indicator" not in request(app, "/lxi")[2].decode()

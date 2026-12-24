@@ -50,6 +50,7 @@ class WebApp:
         identify: Callable[[], Identification],
         *,
         set_indicator: Callable[[bool], Awaitable[None]] | None = None,
+        get_indicator: Callable[[], Awaitable[bool]] | None = None,
         network: NetworkConfiguration | None = None,
         check_password: Callable[[str, str], Awaitable[bool]] | None = None,
         logo: Path | None = None,
@@ -58,6 +59,8 @@ class WebApp:
 
         The second one turns the LAN status indicator on or off, for example a blinking light. LXI
         requires it, so that people can find the device that belongs to the page.
+        The third one returns whether it is on. Without it, the page shows what was last chosen
+        there, which is wrong if something else also turns the indicator on or off.
 
         LXI also requires a page for the network settings, protected with a password. The password
         check gets the user name and the password, and returns True if they are right.
@@ -65,15 +68,18 @@ class WebApp:
         LXI requires its logo on the pages. The LXI Consortium licenses it to manufacturers, so it
         is not part of this library.
         """
+        if get_indicator is not None and set_indicator is None:
+            raise ValueError("Without a way to set the indicator, the page doesn't show it")
         if network is not None and check_password is None:
             raise ValueError("The network settings need a password check")
         self._identify = identify
         self._network = network
         self._check_password = check_password
         self._set_indicator = set_indicator
+        self._get_indicator = get_indicator
         self._is_indicating = False
         self._logo = None if logo is None else read_logo(logo)
-        self._routes: dict[str, Callable[[Scope], _Response]] = {
+        self._routes: dict[str, Callable[[Scope], Awaitable[_Response]]] = {
             "/": self._redirect,
             "/lxi": self._welcome,
             "/lxi/": self._welcome,
@@ -120,7 +126,7 @@ class WebApp:
         if handler is None:
             return _problem(404, "There is no such page")
         if scope["method"] in ("GET", "HEAD"):
-            return handler(scope)
+            return await handler(scope)
         action = self._actions.get(scope["path"])
         if scope["method"] != "POST" or action is None:
             return _wrong_method("GET, HEAD" if action is None else "GET, HEAD, POST")
@@ -184,25 +190,31 @@ class WebApp:
         # The browser loads the page again, and does not repeat the form if the user does that
         return _Response(303, "text/plain", b"", {"Location": "/lxi"})
 
-    def _redirect(self, scope: Scope) -> _Response:
+    async def _read_indicator(self) -> bool | None:
+        """Return None if there is no indicator."""
+        if self._set_indicator is None:
+            return None
+        return self._is_indicating if self._get_indicator is None else await self._get_indicator()
+
+    async def _redirect(self, scope: Scope) -> _Response:
         return _Response(307, "text/plain", b"", {"Location": "/lxi"})
 
-    def _welcome(self, scope: Scope) -> _Response:
-        is_indicating = None if self._set_indicator is None else self._is_indicating
+    async def _welcome(self, scope: Scope) -> _Response:
+        is_indicating = await self._read_indicator()
         network_path = None if self._network is None else NETWORK_PATH
         return _page(welcome_page(self._identify(), self._logo, is_indicating, network_path))
 
-    def _identification(self, scope: Scope) -> _Response:
+    async def _identification(self, scope: Scope) -> _Response:
         host = get_host(scope)
         if host is None:
             return _problem(400, "The Host header is missing or not valid")
         document = self._identify().to_xml(f"{scope['scheme']}://{host}")
         return _Response(200, "text/xml", document, {"Cache-Control": "no-store"})
 
-    def _schema(self, scope: Scope) -> _Response:
+    async def _schema(self, scope: Scope) -> _Response:
         return _Response(200, "text/xml", read_schema(), {})
 
-    def _problem_schema(self, scope: Scope) -> _Response:
+    async def _problem_schema(self, scope: Scope) -> _Response:
         schema = resources.files("lxi_host") / "schemas" / "LXIProblemDetails" / "1.0.xsd"
         return _Response(200, "text/xml", schema.read_bytes(), {})
 
