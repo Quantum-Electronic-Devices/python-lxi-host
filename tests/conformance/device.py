@@ -53,12 +53,13 @@ class Network:
 
 
 async def check_password(user: str, password: str) -> bool:
-    """Nobody has to log in for the validator."""
+    """Refuses everyone, because the validator only needs the anonymous login of HiSLIP."""
     return False
 
 
 async def main() -> None:
-    address, certificate, key = sys.argv[1:]
+    address = sys.argv[1]
+    certificate, key = map(Path, sys.argv[2:])
     entries = identity_entries("Example Maker", "Model 1", "42", "1.0")
     services = [
         Service("_http._tcp", 80),
@@ -75,8 +76,13 @@ async def main() -> None:
         network=Network(),
         check_password=check_password,
     )
-    await HislipServer({"hislip0": Instrument(IDENTITY)}).start()
-    await WebServer(app, Path(certificate), Path(key)).start()
+    await HislipServer(
+        {"hislip0": Instrument(IDENTITY)},
+        certificate=certificate,
+        key=key,
+        check_password=check_password,
+    ).start()
+    await WebServer(app, certificate, key).start()
     await asyncio.Event().wait()
 
 
