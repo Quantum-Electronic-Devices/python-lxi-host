@@ -22,6 +22,10 @@ class NumericList:
     maximum: float | None = None
     optional: bool = False
 
+    @property
+    def syntax(self) -> str:
+        return "<numeric_list>"
+
     def parse(self, text: str) -> list[tuple[float, float]]:
         if not text.startswith("("):
             raise ScpiError(-104, text)

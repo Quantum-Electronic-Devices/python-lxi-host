@@ -253,6 +253,10 @@ class _RegisterValue:
     def __init__(self, maximum: int) -> None:
         self._maximum = maximum
 
+    @property
+    def syntax(self) -> str:
+        return "<numeric_value>"
+
     def parse(self, text: str) -> int:
         value = math.floor(Number().parse(text) + 0.5)
         if not 0 <= value <= self._maximum:

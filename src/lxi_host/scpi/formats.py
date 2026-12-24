@@ -119,6 +119,10 @@ class Numbers:
     maximum: float | None = None
     optional: bool = False
 
+    @property
+    def syntax(self) -> str:
+        return "<numeric_value>{,<numeric_value>}"
+
     def parse(self, text: str) -> list[float]:
         return [Number(self.unit, self.minimum, self.maximum).parse(text)]
 

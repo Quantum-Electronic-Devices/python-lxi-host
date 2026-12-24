@@ -357,7 +357,7 @@ Binary data is a `Block` as a parameter, and `bytes` as an answer. Clients send 
 is the length and 1 the number of digits in it.
 
 The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
-the `SYSTem:ERRor` commands, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
+the `SYSTem:ERRor` and `SYSTem:HELP` commands, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
 and `*TST?`. What they do depends on the instrument, so the program has to add them.
 
 The program sets what clients see in `STATus:OPERation` and `STATus:QUEStionable`:
