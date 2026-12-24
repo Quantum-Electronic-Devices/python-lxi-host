@@ -8,8 +8,10 @@ import asyncio
 import hmac
 import os
 import sys
+import tempfile
 from pathlib import Path
 
+from lxi_host.certificate_store import SECURITY_FUNCTION, CertificateStore
 from lxi_host.configuration import (
     HTTP,
     HTTPS,
@@ -25,13 +27,15 @@ from lxi_host.configuration import (
 )
 from lxi_host.configuration import Service as WebService
 from lxi_host.discovery import Announcement, Service, identity_entries
-from lxi_host.hislip import HislipServer
+from lxi_host.hislip import HislipServer, ScramKeys
 from lxi_host.identification import ExtendedFunction, Identification, NetworkInterface
 from lxi_host.scpi import Identity, Instrument
 from lxi_host.web import NetworkSettings, WebApp
 from lxi_host.web.server import WebServer
 
 USER = "admin"
+PASSWORD = os.environ["LXI_VALIDATOR_PASSWORD"]
+SCRAM_KEYS = ScramKeys.from_password(PASSWORD)
 IDENTITY = Identity("Example Maker", "Model 1", serial_number="42", firmware="1.0")
 
 
@@ -49,7 +53,7 @@ def identify(address: str, announcement: Announcement) -> Identification:
         "1.0",
         [interface],
         user_description=announcement.service_name,
-        extended_functions=[ExtendedFunction("LXI HiSLIP", "1.4")],
+        extended_functions=[ExtendedFunction("LXI HiSLIP", "1.4"), SECURITY_FUNCTION],
     )
 
 
@@ -113,9 +117,11 @@ class Settings:
 
 
 async def check_password(user: str, password: str) -> bool:
-    expected = os.environ.get("LXI_VALIDATOR_PASSWORD", "")
-    is_right = hmac.compare_digest(password.encode(), expected.encode())
-    return user == USER and bool(expected) and is_right
+    return user == USER and hmac.compare_digest(password.encode(), PASSWORD.encode())
+
+
+async def find_scram_keys(user: str) -> ScramKeys | None:
+    return SCRAM_KEYS if user == USER else None
 
 
 async def main() -> None:
@@ -131,21 +137,31 @@ async def main() -> None:
         "Example Maker Model 1 - 42", "example", [address], services, interfaces=[address]
     )
     await announcement.start()
-    app = WebApp(
-        lambda: identify(address, announcement),
-        set_indicator=set_indicator,
-        network=NetworkPage(),
-        settings=Settings(address),
-    )
-    await HislipServer(
-        {"hislip0": Instrument(IDENTITY)},
-        certificate=certificate,
-        key=key,
-        check_password=check_password,
-    ).start()
-    # On the runners of GitHub, another program can use port 443 of 127.0.0.2
-    await WebServer(app, certificate, key, address).start()
-    await asyncio.Event().wait()
+
+    def reload_certificate() -> None:
+        web_server.reload_certificate()
+        hislip_server.reload_certificate()
+
+    with tempfile.TemporaryDirectory() as directory:
+        store = CertificateStore(Path(directory), certificate, key, on_change=reload_certificate)
+        app = WebApp(
+            lambda: identify(address, announcement),
+            set_indicator=set_indicator,
+            network=NetworkPage(),
+            settings=Settings(address),
+            certificates=store,
+        )
+        web_server = WebServer(app, store.active_file, store.active_file)
+        hislip_server = HislipServer(
+            {"hislip0": Instrument(IDENTITY)},
+            certificate=store.active_file,
+            key=store.active_file,
+            check_password=check_password,
+            find_scram_keys=find_scram_keys,
+        )
+        await hislip_server.start()
+        await web_server.start()
+        await asyncio.Event().wait()
 
 
 asyncio.run(main())
