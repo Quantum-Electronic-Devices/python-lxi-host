@@ -44,7 +44,7 @@ class Network:
 
 @pytest.fixture(autouse=True)
 def short_delay(monkeypatch):
-    monkeypatch.setattr("lxi_host.web.app._REFUSAL_DELAY", 0)
+    monkeypatch.setattr("lxi_host.web.authentication._REFUSAL_DELAY", 0)
 
 
 async def check_password(user, password):

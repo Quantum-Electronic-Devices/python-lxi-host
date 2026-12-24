@@ -1,27 +1,25 @@
 """Answers the web requests that LXI defines (LXI Device Specification 1.6.2, chapters 9 and 10)."""
 
-import asyncio
-import base64
 import re
 from collections.abc import Awaitable, Callable, MutableMapping
-from http import HTTPStatus
 from importlib import resources
 from pathlib import Path
-from typing import Any, NamedTuple
+from typing import Any
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
+from .api import ConfigurationApi, DeviceSettings
+from .authentication import refuse_unauthorized
 from .forms import Receive, Scope, get_header, is_from_own_page, read_form
 from .network import NETWORK_PATH, NetworkConfiguration, network_form, parse_settings
 from .pages import page, read_logo, welcome_page
-from .problem import PROBLEM_SCHEMA_PATH, problem_details
+from .problem import PROBLEM_SCHEMA_PATH
+from .response import Response, problem, wrong_method
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 
 # Older clients look for the schema here (LXI API Extended Function 1.1, chapter 23.10.7)
 _OLD_SCHEMA_PATH = SCHEMA_PATH.removeprefix("/lxi/schemas")
 _HOST = re.compile(r"[\w.-]+(:\d+)?|\[[0-9A-F:.]+\](:\d+)?", re.ASCII | re.IGNORECASE)
-# Slows down those who try many passwords
-_REFUSAL_DELAY = 1
 _PAGE_HEADERS = {
     "Cache-Control": "no-store",
     "Content-Security-Policy": (
@@ -29,13 +27,6 @@ _PAGE_HEADERS = {
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
 }
-
-
-class _Response(NamedTuple):
-    status: int
-    content_type: str
-    body: bytes
-    headers: dict[str, str]
 
 
 class WebApp:
@@ -53,6 +44,7 @@ class WebApp:
         get_indicator: Callable[[], Awaitable[bool]] | None = None,
         network: NetworkConfiguration | None = None,
         check_password: Callable[[str, str], Awaitable[bool]] | None = None,
+        settings: DeviceSettings | None = None,
         logo: Path | None = None,
     ) -> None:
         """The first function is called for each request, so its answer can change at any time.
@@ -64,6 +56,8 @@ class WebApp:
 
         LXI also requires a page for the network settings, protected with a password. The password
         check gets the user name and the password, and returns True if they are right.
+
+        The settings are for the LXI API, with which other programs read and change them.
 
         LXI requires its logo on the pages. The LXI Consortium licenses it to manufacturers, so it
         is not part of this library.
@@ -78,8 +72,9 @@ class WebApp:
         self._set_indicator = set_indicator
         self._get_indicator = get_indicator
         self._is_indicating = False
+        self._api = {} if settings is None else ConfigurationApi(settings).handlers
         self._logo = None if logo is None else read_logo(logo)
-        self._routes: dict[str, Callable[[Scope], Awaitable[_Response]]] = {
+        self._routes: dict[str, Callable[[Scope], Awaitable[Response]]] = {
             "/": self._redirect,
             "/lxi": self._welcome,
             "/lxi/": self._welcome,
@@ -89,7 +84,7 @@ class WebApp:
             PROBLEM_SCHEMA_PATH: self._problem_schema,
         }
         # What the forms on the pages do
-        self._actions: dict[str, Callable[[dict[str, str]], Awaitable[_Response]]] = {}
+        self._actions: dict[str, Callable[[dict[str, str]], Awaitable[Response]]] = {}
         if set_indicator is not None:
             self._actions = {"/lxi": self._indicate, "/lxi/": self._indicate}
 
@@ -119,76 +114,61 @@ class WebApp:
         body = b"" if scope["method"] == "HEAD" else response.body
         await send({"type": "http.response.body", "body": body})
 
-    async def _respond(self, scope: Scope, receive: Receive) -> _Response:
+    async def _respond(self, scope: Scope, receive: Receive) -> Response:
         if scope["path"] == NETWORK_PATH and self._network is not None:
             return await self._configure_network(self._network, scope, receive)
+        if scope["path"] in self._api:
+            return await self._api[scope["path"]](scope, receive)
         handler = self._routes.get(scope["path"])
         if handler is None:
-            return _problem(404, "There is no such page")
+            return problem(404, "There is no such page")
         if scope["method"] in ("GET", "HEAD"):
             return await handler(scope)
         action = self._actions.get(scope["path"])
         if scope["method"] != "POST" or action is None:
-            return _wrong_method("GET, HEAD" if action is None else "GET, HEAD, POST")
+            return wrong_method("GET, HEAD" if action is None else "GET, HEAD, POST")
         if not is_from_own_page(scope):
-            return _problem(403, "The form comes from another website")
+            return problem(403, "The form comes from another website")
         form = await read_form(receive)
         if form is None:
-            return _problem(400, "The form is not valid")
+            return problem(400, "The form is not valid")
         return await action(form)
 
     async def _configure_network(
         self, network: NetworkConfiguration, scope: Scope, receive: Receive
-    ) -> _Response:
+    ) -> Response:
         if scope["method"] not in ("GET", "HEAD", "POST"):
-            return _wrong_method("GET, HEAD, POST")
-        if scope["scheme"] != "https":
-            return _problem(403, "The password for this page needs HTTPS")
-        if not await self._is_authorized(scope):
-            challenge = 'Basic realm="Network settings", charset="UTF-8"'
-            return _problem(401, "Wrong user name or password", {"WWW-Authenticate": challenge})
+            return wrong_method("GET, HEAD, POST")
+        assert self._check_password is not None
+        refusal = await refuse_unauthorized(scope, "Network settings", self._check_password)
+        if refusal is not None:
+            return refusal
         settings = await network.read()
         mistakes: list[str] = []
         if scope["method"] == "POST":
             if not is_from_own_page(scope):
-                return _problem(403, "The form comes from another website")
+                return problem(403, "The form comes from another website")
             form = await read_form(receive)
             if form is None:
-                return _problem(400, "The form is not valid")
+                return problem(400, "The form is not valid")
             has_mdns_setting = settings.is_mdns_enabled is not None
             settings, mistakes = parse_settings(form, has_mdns_setting=has_mdns_setting)
             if not mistakes:
                 await network.apply(settings)
-                return _Response(303, "text/plain", b"", {"Location": f"{NETWORK_PATH}?saved"})
+                return Response(303, "text/plain", b"", {"Location": f"{NETWORK_PATH}?saved"})
         content = network_form(settings, mistakes, is_saved=scope.get("query_string") == b"saved")
         document = page("LXI – Network settings", "Network settings", content, self._logo)
         return _page(document, 400 if mistakes else 200)
 
-    async def _is_authorized(self, scope: Scope) -> bool:
-        """Check the password that the browser sends with each request (RFC 7617)."""
-        assert self._check_password is not None
-        kind, _, credentials = (get_header(scope, b"authorization") or "").partition(" ")
-        if kind.lower() != "basic":
-            return False
-        try:
-            user, _, password = base64.b64decode(credentials).decode().partition(":")
-        except ValueError:
-            return False
-        # LXI does not allow blank passwords
-        if password and await self._check_password(user, password):
-            return True
-        await asyncio.sleep(_REFUSAL_DELAY)
-        return False
-
-    async def _indicate(self, form: dict[str, str]) -> _Response:
+    async def _indicate(self, form: dict[str, str]) -> Response:
         if form.get("indicator") not in ("on", "off"):
-            return _problem(400, "The indicator can be on or off")
+            return problem(400, "The indicator can be on or off")
         assert self._set_indicator is not None
         is_on = form["indicator"] == "on"
         await self._set_indicator(is_on)
         self._is_indicating = is_on
         # The browser loads the page again, and does not repeat the form if the user does that
-        return _Response(303, "text/plain", b"", {"Location": "/lxi"})
+        return Response(303, "text/plain", b"", {"Location": "/lxi"})
 
     async def _read_indicator(self) -> bool | None:
         """Return None if there is no indicator."""
@@ -196,40 +176,31 @@ class WebApp:
             return None
         return self._is_indicating if self._get_indicator is None else await self._get_indicator()
 
-    async def _redirect(self, scope: Scope) -> _Response:
-        return _Response(307, "text/plain", b"", {"Location": "/lxi"})
+    async def _redirect(self, scope: Scope) -> Response:
+        return Response(307, "text/plain", b"", {"Location": "/lxi"})
 
-    async def _welcome(self, scope: Scope) -> _Response:
+    async def _welcome(self, scope: Scope) -> Response:
         is_indicating = await self._read_indicator()
         network_path = None if self._network is None else NETWORK_PATH
         return _page(welcome_page(self._identify(), self._logo, is_indicating, network_path))
 
-    async def _identification(self, scope: Scope) -> _Response:
+    async def _identification(self, scope: Scope) -> Response:
         host = get_host(scope)
         if host is None:
-            return _problem(400, "The Host header is missing or not valid")
+            return problem(400, "The Host header is missing or not valid")
         document = self._identify().to_xml(f"{scope['scheme']}://{host}")
-        return _Response(200, "text/xml", document, {"Cache-Control": "no-store"})
+        return Response(200, "text/xml", document, {"Cache-Control": "no-store"})
 
-    async def _schema(self, scope: Scope) -> _Response:
-        return _Response(200, "text/xml", read_schema(), {})
+    async def _schema(self, scope: Scope) -> Response:
+        return Response(200, "text/xml", read_schema(), {})
 
-    async def _problem_schema(self, scope: Scope) -> _Response:
+    async def _problem_schema(self, scope: Scope) -> Response:
         schema = resources.files("lxi_host") / "schemas" / "LXIProblemDetails" / "1.0.xsd"
-        return _Response(200, "text/xml", schema.read_bytes(), {})
+        return Response(200, "text/xml", schema.read_bytes(), {})
 
 
-def _page(document: str, status: int = 200) -> _Response:
-    return _Response(status, "text/html; charset=utf-8", document.encode(), _PAGE_HEADERS)
-
-
-def _wrong_method(allowed: str) -> _Response:
-    return _problem(405, f"The allowed methods are {allowed}", {"Allow": allowed})
-
-
-def _problem(status: int, detail: str, headers: dict[str, str] | None = None) -> _Response:
-    document = problem_details(HTTPStatus(status).phrase, detail)
-    return _Response(status, "application/xml", document, headers or {})
+def _page(document: str, status: int = 200) -> Response:
+    return Response(status, "text/html; charset=utf-8", document.encode(), _PAGE_HEADERS)
 
 
 def get_host(scope: Scope) -> str | None:

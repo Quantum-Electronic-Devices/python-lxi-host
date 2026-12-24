@@ -1,0 +1,245 @@
+"""The LXI API with which programs read and change the settings of the device.
+
+The LXI API Extended Function 1.1 defines it in chapter 23.10.
+"""
+
+import ipaddress
+from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import replace
+from typing import Any, NamedTuple, Protocol
+
+from ..configuration import (
+    HTTP,
+    CommonConfiguration,
+    DeviceSpecificConfiguration,
+    DocumentError,
+    Interface,
+    read_schema,
+)
+from .authentication import refuse_unauthorized
+from .forms import Receive, Scope, read_body
+from .response import Response, problem, wrong_method
+
+_MAX_BODY_SIZE = 1 << 20
+_REALM = "LXI-API"
+
+
+class DeviceSettings(Protocol):
+    """Reads and changes the settings of the device. What it does depends on the program.
+
+    The methods that apply settings can raise a DocumentError with a text for the client. In this
+    case, nothing may have changed. The client only gets an answer if they return before the address
+    of the device changes.
+    """
+
+    async def check_password(self, user: str, password: str) -> bool:
+        """Return True if the password is right and the user can use the API."""
+        ...
+
+    async def check_key(self, key: str) -> bool:
+        """Return True if this is a key for the API. LXI requires that a device has one."""
+        ...
+
+    async def read_common(self) -> CommonConfiguration:
+        """Return the settings that are in use, including those that are turned off.
+
+        What is missing is something that the device can't do. The passwords are not needed.
+        """
+        ...
+
+    async def apply_common(self, configuration: CommonConfiguration) -> None:
+        """Use new settings.
+
+        Everything in the document is something that the device can do. What is missing has to be
+        turned off. Interfaces that are not in the document stay as they are, and so do the users if
+        there is no client_authentication.
+        """
+        ...
+
+    async def read_device_specific(self) -> DeviceSpecificConfiguration: ...
+
+    async def apply_device_specific(self, configuration: DeviceSpecificConfiguration) -> None:
+        """Use new addresses. They have the right format."""
+        ...
+
+
+class ConfigurationApi:
+    """Answers the requests for the paths in handlers."""
+
+    def __init__(self, settings: DeviceSettings) -> None:
+        self._settings = settings
+        self.handlers: dict[str, Callable[[Scope, Receive], Awaitable[Response]]] = {}
+        endpoints = {
+            "common-configuration": _Endpoint(self._read_common, self._apply_common),
+            "device-specific-configuration": _Endpoint(
+                self._read_device_specific, self._apply_device_specific
+            ),
+        }
+        for name, endpoint in endpoints.items():
+            self.handlers[f"/lxi/{name}"] = endpoint.respond_public
+            self.handlers[f"/lxi/api/{name}"] = self._protect(endpoint.respond)
+        self.handlers[CommonConfiguration.schema_path()] = _serve(read_schema(CommonConfiguration))
+        self.handlers[DeviceSpecificConfiguration.schema_path()] = _serve(
+            read_schema(DeviceSpecificConfiguration)
+        )
+
+    def _protect(
+        self, handler: Callable[[Scope, Receive], Awaitable[Response]]
+    ) -> Callable[[Scope, Receive], Awaitable[Response]]:
+        async def respond(scope: Scope, receive: Receive) -> Response:
+            settings = self._settings
+            refusal = await refuse_unauthorized(
+                scope, _REALM, settings.check_password, settings.check_key
+            )
+            return refusal or await handler(scope, receive)
+
+        return respond
+
+    async def _read_common(self, *, is_public: bool) -> bytes:
+        configuration = await self._settings.read_common()
+        authentication = configuration.client_authentication
+        if is_public:
+            authentication = None
+        elif authentication is not None:
+            credentials = [
+                replace(credential, password=None, passwords=(), api_access=None)
+                for credential in authentication.credentials
+            ]
+            authentication = replace(authentication, credentials=credentials)
+        return replace(configuration, client_authentication=authentication).to_xml()
+
+    async def _apply_common(self, body: bytes) -> None:
+        wanted = CommonConfiguration.from_xml(body)
+        current = await self._settings.read_common()
+        await self._settings.apply_common(fit_to_device(wanted, current))
+
+    async def _read_device_specific(self, *, is_public: bool) -> bytes:
+        return (await self._settings.read_device_specific()).to_xml()
+
+    async def _apply_device_specific(self, body: bytes) -> None:
+        wanted = DeviceSpecificConfiguration.from_xml(body)
+        check_addresses(wanted)
+        if wanted.ipv6 is not None:
+            # The others are only there to be read
+            wanted = replace(wanted, ipv6=replace(wanted.ipv6, link_local=None, global_=()))
+        await self._settings.apply_device_specific(wanted)
+
+
+class _Read(Protocol):
+    async def __call__(self, *, is_public: bool) -> bytes: ...
+
+
+class _Endpoint(NamedTuple):
+    read: _Read
+    apply: Callable[[bytes], Awaitable[None]]
+
+    async def respond_public(self, scope: Scope, receive: Receive) -> Response:
+        """Everyone can read this, also without encryption."""
+        if scope["method"] not in ("GET", "HEAD"):
+            return wrong_method("GET, HEAD")
+        return _document(await self.read(is_public=True))
+
+    async def respond(self, scope: Scope, receive: Receive) -> Response:
+        if scope["method"] in ("GET", "HEAD"):
+            return _document(await self.read(is_public=False))
+        if scope["method"] != "PUT":
+            return wrong_method("GET, HEAD, PUT")
+        body = await read_body(receive, _MAX_BODY_SIZE)
+        if body is None:
+            return problem(400, "The document is too long or incomplete")
+        try:
+            await self.apply(body)
+        except DocumentError as error:
+            return problem(400, str(error))
+        return Response(200, "text/plain", b"", {})
+
+
+def _document(body: bytes) -> Response:
+    return Response(200, "application/xml", body, {"Cache-Control": "no-store"})
+
+
+def _serve(schema: bytes) -> Callable[[Scope, Receive], Awaitable[Response]]:
+    async def respond(scope: Scope, receive: Receive) -> Response:
+        if scope["method"] not in ("GET", "HEAD"):
+            return wrong_method("GET, HEAD")
+        return Response(200, "text/xml", schema, {})
+
+    return respond
+
+
+def fit_to_device(wanted: CommonConfiguration, current: CommonConfiguration) -> CommonConfiguration:
+    """Return the wanted settings without those that the device does not have.
+
+    Raise a DocumentError if the client does not allow to ignore them. The values that only the
+    device can set are taken from the current ones.
+    """
+    interfaces = {interface.name: interface for interface in current.interfaces}
+    fitting = []
+    for interface in wanted.interfaces:
+        if interface.name not in interfaces:
+            raise DocumentError(f"There is no interface {interface.name}")
+        current_interface = interfaces[interface.name]
+        fitting.append(_fit_interface(interface, current_interface, bool(wanted.strict)))
+    return replace(wanted, hsm_present=current.hsm_present, interfaces=tuple(fitting))
+
+
+def _fit_interface(wanted: Interface, current: Interface, strict: bool) -> Interface:
+    changes: dict[str, Any] = {
+        "lxi_conformant": current.lxi_conformant,
+        "unsecure_mode": current.unsecure_mode,
+    }
+    for name in ("http", "scpi_raw", "telnet", "scpi_tls"):
+        servers = getattr(wanted, name)
+        if servers and not getattr(current, name):
+            _check_missing(name, servers, strict)
+            changes[name] = ()
+        elif name != "http":
+            capability = max(
+                (server.capability or 0 for server in getattr(current, name)), default=0
+            )
+            changes[name] = tuple(
+                replace(server, capability=capability or None) for server in servers
+            )
+    for name in ("hislip", "vxi11"):
+        if getattr(wanted, name) is not None and getattr(current, name) is None:
+            _check_missing(name, [getattr(wanted, name)], strict)
+            changes[name] = None
+    has_ipv6 = current.network is not None and current.network.ipv6 is not None
+    if wanted.network is not None and wanted.network.ipv6 is not None and not has_ipv6:
+        _check_missing("ipv6", [wanted.network.ipv6], strict)
+        changes["network"] = replace(wanted.network, ipv6=None)
+    return replace(wanted, **changes)
+
+
+def _check_missing(name: str, elements: Sequence[Any], strict: bool) -> None:
+    """Something that the device does not have only matters if it should be turned on."""
+    is_wanted = any(
+        element.operation != "disable" if isinstance(element, HTTP) else element.enabled
+        for element in elements
+    )
+    if strict and is_wanted:
+        raise DocumentError(f"The device has no {name.replace('_', ' ')}")
+
+
+def check_addresses(configuration: DeviceSpecificConfiguration) -> None:
+    """Raise a DocumentError if something is not an IP address."""
+    ipv4 = configuration.ipv4
+    if ipv4 is not None:
+        for text in (ipv4.address, ipv4.subnet_mask, ipv4.gateway, ipv4.dns1, ipv4.dns2):
+            _check_address(ipaddress.IPv4Address, text)
+        if ipv4.address and ipv4.subnet_mask:
+            _check_address(ipaddress.IPv4Interface, f"{ipv4.address}/{ipv4.subnet_mask}")
+    for address in () if configuration.ipv6 is None else configuration.ipv6.static:
+        # The address can include the length of the prefix
+        _check_address(ipaddress.IPv6Interface, address.address)
+        _check_address(ipaddress.IPv6Address, address.router)
+        _check_address(ipaddress.IPv6Address, address.dns)
+
+
+def _check_address(parse: Callable[[str], object], text: str | None) -> None:
+    if not text:
+        return
+    try:
+        parse(text)
+    except ValueError:
+        raise DocumentError(f"{text} is not a valid address") from None

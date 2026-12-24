@@ -29,18 +29,25 @@ def is_from_own_page(scope: Scope) -> bool:
     return origin is None or urlsplit(origin).netloc == get_header(scope, b"host")
 
 
-async def read_form(receive: Receive) -> dict[str, str] | None:
-    """Return the fields of the form, or None if it is not valid."""
-    body = b""
+async def read_body(receive: Receive, max_size: int) -> bytes | None:
+    """Return the content of a request, or None if it is too long or incomplete."""
+    body = bytearray()
     while True:
         message = await receive()
         if message["type"] != "http.request":
             return None
         body += message.get("body", b"")
-        if len(body) > _MAX_SIZE:
+        if len(body) > max_size:
             return None
         if not message.get("more_body", False):
-            break
+            return bytes(body)
+
+
+async def read_form(receive: Receive) -> dict[str, str] | None:
+    """Return the fields of the form, or None if it is not valid."""
+    body = await read_body(receive, _MAX_SIZE)
+    if body is None:
+        return None
     try:
         return dict(parse_qsl(body.decode("ascii"), keep_blank_values=True, errors="strict"))
     except ValueError:
