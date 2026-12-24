@@ -119,6 +119,23 @@ def test_automatic_mode_needs_no_addresses():
     assert 'value="automatic" checked' in page
 
 
+def test_hislip_port():
+    network = Network(replace(SETTINGS, hislip_port=4880))
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert values(page)["hislip_port"] == "4880"
+    assert send(network, FORM | {"hislip_port": "65535"})[0] == 303
+    assert network.applied[-1].hislip_port == 65535
+    for port in ("", "0", "65536", "-1", "x", "4880.0"):
+        status, _, body = send(network, FORM | {"hislip_port": port})
+        assert (status, len(network.applied)) == (400, 1)
+        assert "The HiSLIP port must be a number from 1 to 65535." in body.decode()
+    # A device without HiSLIP does not have this field
+    network = Network()
+    send(network, FORM | {"hislip_port": "4880"})
+    assert network.applied[-1].hislip_port is None
+    assert "HiSLIP" not in request(app(network), "/network", headers=[login()])[2].decode()
+
+
 def test_mdns_setting():
     network = Network(replace(SETTINGS, is_mdns_enabled=True))
     assert 'name="mdns" value="on" checked' in str(

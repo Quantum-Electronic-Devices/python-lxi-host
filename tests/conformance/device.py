@@ -43,7 +43,9 @@ class Network:
     """Keeps the settings, but doesn't change the computer."""
 
     def __init__(self) -> None:
-        self._settings = NetworkSettings("example", "Example device", is_automatic=True)
+        self._settings = NetworkSettings(
+            "example", "Example device", is_automatic=True, hislip_port=4880
+        )
 
     async def read(self) -> NetworkSettings:
         return self._settings

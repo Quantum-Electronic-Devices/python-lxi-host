@@ -11,6 +11,8 @@ NETWORK_PATH = "/network"
 
 _HOSTNAME = re.compile(r"(?!-)[a-z0-9-]{1,63}(?<!-)", re.ASCII | re.IGNORECASE)
 _MAX_DESCRIPTION_BYTES = 63
+_PORT = re.compile(r"[1-9][0-9]{0,4}", re.ASCII)
+_MAX_PORT = 65535
 
 
 @dataclass(frozen=True)
@@ -30,6 +32,8 @@ class NetworkSettings:
     dns_servers: Sequence[str] = ()
     is_mdns_enabled: bool | None = None
     """None if mDNS can't be turned off. Otherwise LXI requires this setting."""
+    hislip_port: int | None = None
+    """None if the device has no HiSLIP. Otherwise LXI wants the page to show the port."""
 
 
 class NetworkConfiguration(Protocol):
@@ -48,10 +52,16 @@ class NetworkConfiguration(Protocol):
 
 
 def parse_settings(
-    form: Mapping[str, str], *, has_mdns_setting: bool
+    form: Mapping[str, str], current: NetworkSettings
 ) -> tuple[NetworkSettings, list[str]]:
     """Return the settings of the form, and a text for each mistake in them."""
     fields = {name: value.strip() for name, value in form.items()}
+    hislip_port = current.hislip_port
+    is_port = True
+    if hislip_port is not None:
+        text = fields.get("hislip_port", "")
+        is_port = _PORT.fullmatch(text) is not None and int(text) <= _MAX_PORT
+        hislip_port = int(text) if is_port else hislip_port
     settings = NetworkSettings(
         hostname=fields.get("hostname", ""),
         description=fields.get("description", ""),
@@ -60,7 +70,8 @@ def parse_settings(
         subnet_mask=fields.get("subnet_mask", ""),
         gateway=fields.get("gateway", ""),
         dns_servers=fields.get("dns_servers", "").replace(",", " ").split(),
-        is_mdns_enabled="mdns" in fields if has_mdns_setting else None,
+        is_mdns_enabled=None if current.is_mdns_enabled is None else "mdns" in fields,
+        hislip_port=hislip_port,
     )
     mistakes = []
     if settings.hostname and not _HOSTNAME.fullmatch(settings.hostname):
@@ -71,6 +82,8 @@ def parse_settings(
         mistakes.append("The TCP/IP configuration mode is missing.")
     if not all(map(_is_address, settings.dns_servers)):
         mistakes.append("The DNS servers must be IP addresses.")
+    if not is_port:
+        mistakes.append(f"The HiSLIP port must be a number from 1 to {_MAX_PORT}.")
     # In the automatic mode, these values are not used, but they are kept if they are valid
     if not settings.is_automatic or settings.ip_address or settings.subnet_mask:
         mistakes += _check_addresses(settings)
@@ -131,6 +144,10 @@ def network_form(settings: NetworkSettings, mistakes: Sequence[str], *, is_saved
             f'<p><label><input type="checkbox" name="mdns" value="on"{checked}> '
             "Announce the device on the network (mDNS)</label></p>\n"
         )
+    hislip = ""
+    if settings.hislip_port is not None:
+        hislip = _input("hislip_port", "HiSLIP Port", str(settings.hislip_port), "Usually 4880")
+        hislip += "\n"
     return f"""{message}<form method="post" action="{NETWORK_PATH}">
 {_input("hostname", "Hostname", settings.hostname, "Empty for the default of the factory")}
 {_input("description", "Description", settings.description, "Empty for the default of the factory")}
@@ -139,7 +156,7 @@ def network_form(settings: NetworkSettings, mistakes: Sequence[str], *, is_saved
 {_input("subnet_mask", "Subnet Mask", settings.subnet_mask, "Such as 255.255.255.0")}
 {_input("gateway", "Default Gateway", settings.gateway, "Empty if there is none")}
 {_input("dns_servers", "DNS Servers", " ".join(settings.dns_servers), "Separated by spaces")}
-{mdns}<p><button>Save</button> <a href="/lxi">Back to the welcome page</a></p>
+{hislip}{mdns}<p><button>Save</button> <a href="/lxi">Back to the welcome page</a></p>
 </form>
 <p>If the address changes, this page is no longer available at the old one.</p>
 """

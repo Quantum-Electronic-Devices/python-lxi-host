@@ -187,8 +187,7 @@ class WebApp:
             form = await read_form(receive)
             if form is None:
                 return problem(400, "The form is not valid")
-            has_mdns_setting = settings.is_mdns_enabled is not None
-            settings, mistakes = parse_settings(form, has_mdns_setting=has_mdns_setting)
+            settings, mistakes = parse_settings(form, settings)
             if not mistakes:
                 await network.apply(settings)
                 return Response(303, "text/plain", b"", {"Location": f"{NETWORK_PATH}?saved"})
