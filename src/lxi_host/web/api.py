@@ -14,6 +14,8 @@ from ..configuration import (
     DeviceSpecificConfiguration,
     DocumentError,
     Interface,
+    IPv6,
+    Network,
     read_schema,
 )
 from .authentication import refuse_unauthorized
@@ -93,6 +95,7 @@ class ConfigurationApi:
 
     async def _read_common(self, *, is_public: bool) -> bytes:
         configuration = await read_with_mode(self._settings)
+        interfaces = [_describe_network(interface) for interface in configuration.interfaces]
         authentication = configuration.client_authentication
         if is_public:
             authentication = None
@@ -102,7 +105,9 @@ class ConfigurationApi:
                 for credential in authentication.credentials
             ]
             authentication = replace(authentication, credentials=credentials)
-        return replace(configuration, client_authentication=authentication).to_xml()
+        return replace(
+            configuration, interfaces=interfaces, client_authentication=authentication
+        ).to_xml()
 
     async def _apply_common(self, body: bytes) -> None:
         wanted = CommonConfiguration.from_xml(body)
@@ -230,11 +235,58 @@ def _fit_interface(wanted: Interface, current: Interface, strict: bool) -> Inter
         if getattr(wanted, name) is not None and getattr(current, name) is None:
             _check_missing(name, [getattr(wanted, name)], strict)
             changes[name] = None
-    has_ipv6 = current.network is not None and current.network.ipv6 is not None
-    if wanted.network is not None and wanted.network.ipv6 is not None and not has_ipv6:
-        _check_missing("ipv6", [wanted.network.ipv6], strict)
-        changes["network"] = replace(wanted.network, ipv6=None)
+    network = wanted.network
+    if network is not None:
+        has_ipv6 = current.network is not None and current.network.ipv6 is not None
+        if network.ipv6 is not None and not has_ipv6:
+            _check_missing("ipv6", [network.ipv6], strict)
+            network = replace(network, ipv6=None)
+        changes["network"] = _complete_network(network, _has_dynamic_dns(current.network))
     return replace(wanted, **changes)
+
+
+def _describe_network(interface: Interface) -> Interface:
+    """Return the interface with everything that LXI wants to know about its network."""
+    network = interface.network
+    if network is None:
+        return interface
+    network = _complete_network(network, _has_dynamic_dns(network))
+    if network.ipv6 is None:
+        network = replace(network, ipv6=IPv6(enabled=False))
+    return replace(interface, network=network)
+
+
+def _has_dynamic_dns(network: Network | None) -> bool:
+    versions = () if network is None else (network.ipv4, network.ipv6)
+    return any(
+        version is not None and version.dynamic_dns_enabled is not None for version in versions
+    )
+
+
+def _complete_network(network: Network, has_dynamic_dns: bool) -> Network:
+    """Add the missing values. LXI takes them from the other version of IP if they are there."""
+    ipv4, ipv6 = network.ipv4, network.ipv6
+    for_ipv4: dict[str, Any] = {}
+    for_ipv6: dict[str, Any] = {}
+    for name in ("mdns_enabled", "ping_enabled", "dynamic_dns_enabled"):
+        if name == "dynamic_dns_enabled" and not has_dynamic_dns:
+            for_ipv4[name] = for_ipv6[name] = None
+            continue
+        values = getattr(ipv4, name, None), getattr(ipv6, name, None)
+        for_ipv4[name] = _first(*values, True)
+        for_ipv6[name] = _first(*reversed(values), True)
+    if ipv4 is not None:
+        for_ipv4["auto_ip_enabled"] = _first(ipv4.auto_ip_enabled, ipv4.dhcp_enabled)
+        for_ipv4["dhcp_enabled"] = _first(ipv4.dhcp_enabled, ipv4.auto_ip_enabled)
+        ipv4 = replace(ipv4, **for_ipv4)
+    if ipv6 is not None:
+        ipv6 = replace(ipv6, **for_ipv6)
+    return replace(network, ipv4=ipv4, ipv6=ipv6)
+
+
+def _first(*values: bool | None) -> bool | None:
+    """Return the first value that is not missing."""
+    return next((value for value in values if value is not None), None)
 
 
 def _check_missing(name: str, elements: Sequence[Any], strict: bool) -> None:

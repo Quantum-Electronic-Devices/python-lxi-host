@@ -34,17 +34,23 @@ DEVICE = "/lxi/api/device-specific-configuration"
 LOGIN = (b"authorization", b"Basic " + base64.b64encode("alice:säcret".encode()))
 KEY = (b"x-api-key", b"key")
 
+# LXI wants these values, also if a program does not know them
+IPV4 = IPv4(mdns_enabled=True, ping_enabled=True)
+IPV6 = IPv6(mdns_enabled=True, ping_enabled=True)
 INTERFACE = Interface(
     lxi_conformant="1.6",
     unsecure_mode=True,
-    network=Network(IPv4()),
+    network=Network(IPV4),
     https=(HTTPS(),),
     scpi_raw=(SCPIRaw(capability=2),),
 )
+# What the device tells: LXI also wants to know that there is no IPv6
+TOLD_INTERFACE = replace(INTERFACE, network=Network(IPV4, IPv6(enabled=False)))
 USERS = ClientAuthentication(
     4096, credentials=(ClientCredential("alice", "säcret", True, (Password("ClearText", "x"),)),)
 )
 CONFIGURATION = CommonConfiguration(True, interfaces=(INTERFACE,), client_authentication=USERS)
+TOLD_CONFIGURATION = replace(CONFIGURATION, interfaces=(TOLD_INTERFACE,))
 ADDRESSES = DeviceSpecificConfiguration(
     ipv4=IPv4Addresses("192.0.2.2", "255.255.255.0", "192.0.2.1", "192.0.2.3"),
     ipv6=IPv6Addresses((IPv6Address("2001:db8::2/64", "fe80::1", "2001:db8::1"),)),
@@ -108,7 +114,9 @@ def test_everyone_can_read(scheme):
     status, headers, body = get("/lxi/common-configuration", scheme=scheme)
     assert (status, headers["content-type"]) == (200, "application/xml")
     # But not the users
-    assert CommonConfiguration.from_xml(body) == replace(CONFIGURATION, client_authentication=None)
+    assert CommonConfiguration.from_xml(body) == replace(
+        TOLD_CONFIGURATION, client_authentication=None
+    )
     _, _, body = get("/lxi/device-specific-configuration", scheme=scheme)
     assert DeviceSpecificConfiguration.from_xml(body) == replace(ADDRESSES, name="LXI")
 
@@ -118,7 +126,9 @@ def test_authorized_client_sees_the_users(login):
     status, _, body = get(COMMON, login)
     assert status == 200
     users = replace(USERS, credentials=(ClientCredential("alice"),))
-    assert CommonConfiguration.from_xml(body) == replace(CONFIGURATION, client_authentication=users)
+    assert CommonConfiguration.from_xml(body) == replace(
+        TOLD_CONFIGURATION, client_authentication=users
+    )
     _, _, body = get(DEVICE, login)
     assert DeviceSpecificConfiguration.from_xml(body) == replace(ADDRESSES, name="LXI")
 
@@ -136,7 +146,9 @@ def test_name_of_the_interface():
 def test_configuration_without_users():
     configuration = replace(CONFIGURATION, client_authentication=None)
     _, _, body = get(COMMON, LOGIN, settings=Settings(configuration))
-    assert CommonConfiguration.from_xml(body) == configuration
+    assert CommonConfiguration.from_xml(body) == replace(
+        TOLD_CONFIGURATION, client_authentication=None
+    )
 
 
 @pytest.mark.parametrize(
@@ -183,7 +195,7 @@ def test_what_was_read_can_be_sent_back():
     _, _, body = get(COMMON, LOGIN)
     status, answer, applied = put(COMMON, body)
     assert (status, answer) == (200, "")
-    assert applied == [CommonConfiguration.from_xml(body)]
+    assert applied == [replace(CommonConfiguration.from_xml(body), interfaces=(INTERFACE,))]
 
 
 def test_values_of_the_device_are_kept():
@@ -226,9 +238,51 @@ def test_what_the_device_does_not_have(name, enabled, disabled):
     assert "The device has no " in answer
 
 
+@pytest.mark.parametrize(
+    ("sent", "applied"),
+    [
+        (IPv4(dhcp_enabled=False), IPv4(True, False, False, True, True, True)),
+        (IPv4(auto_ip_enabled=True), IPv4(True, True, True, True, True, True)),
+        (
+            Network(IPv4(mdns_enabled=False), IPv6(dynamic_dns_enabled=False, ping_enabled=False)),
+            Network(
+                IPv4(True, None, None, False, False, False),
+                IPv6(mdns_enabled=False, dynamic_dns_enabled=False, ping_enabled=False),
+            ),
+        ),
+        (
+            IPv6(ping_enabled=False),
+            IPv6(mdns_enabled=True, dynamic_dns_enabled=True, ping_enabled=False),
+        ),
+    ],
+)
+def test_omitted_network_settings(sent, applied):
+    def configuration(network):
+        if isinstance(network, IPv4):
+            network = Network(network)
+        elif isinstance(network, IPv6):
+            network = Network(ipv6=network)
+        return CommonConfiguration(True, None, (replace(INTERFACE, network=network),))
+
+    settings = Settings(configuration(Network(IPv4(dynamic_dns_enabled=True), IPv6())))
+    assert put(COMMON, configuration(sent), settings)[2] == [configuration(applied)]
+
+
+def test_device_without_dynamic_dns():
+    wanted = replace(INTERFACE, network=Network(replace(IPV4, dynamic_dns_enabled=True)))
+    assert put(COMMON, CommonConfiguration(True, None, (wanted,)))[2] == [
+        CommonConfiguration(True, None, (INTERFACE,))
+    ]
+    for network in Network(IPV4, IPV6), Network(IPv4(), IPv6()):
+        interface = replace(INTERFACE, network=network)
+        settings = Settings(CommonConfiguration(True, interfaces=(interface,)))
+        document = CommonConfiguration.from_xml(get(COMMON, LOGIN, settings=settings)[2])
+        assert document.interfaces[0].network == Network(IPV4, IPV6)
+
+
 def test_what_the_device_has():
     interface = replace(
-        INTERFACE, http=(HTTP(),), hislip=HiSLIP(), vxi11=VXI11(), network=Network(IPv4(), IPv6())
+        INTERFACE, http=(HTTP(),), hislip=HiSLIP(), vxi11=VXI11(), network=Network(IPV4, IPV6)
     )
     configuration = CommonConfiguration(True, True, (interface,))
     status, _, applied = put(COMMON, configuration, Settings(configuration))
