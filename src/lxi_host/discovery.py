@@ -77,11 +77,11 @@ def identity_entries(
 class Announcement:
     """Announces the services of one device under one service name and one hostname.
 
-    If another device already uses a name, or starts to use it later, a number is appended. The
-    attributes service_name and hostname hold the names in use after start(). LXI wants them to be
-    stored and used again after a restart, which is left to the caller. After the network cable was
-    plugged in again, call close() and then start(), because another device may have taken the names
-    in the meantime.
+    If another device already uses a name, or starts to use it later, a number is appended, such as
+    "Name (2)" and "name-2". The attributes service_name and hostname hold the names in use after
+    start(). LXI wants them to be stored and used again after a restart, which is left to the
+    caller. After the network cable was plugged in again, call close() and then start(), because
+    another device may have taken the names in the meantime.
     """
 
     def __init__(
@@ -245,7 +245,7 @@ class Announcement:
     async def _claim_hostname(self, zeroconf: AsyncZeroconf) -> None:
         """Find a free hostname, starting with the current number."""
         while True:
-            self.hostname = _numbered(self._wanted_hostname, self._hostname_number)
+            self.hostname = _numbered(self._wanted_hostname, "-{}", self._hostname_number)
             for number in range(_PROBES):
                 zeroconf.zeroconf.async_send(self._create_probe(number))
                 await asyncio.sleep(_PROBE_INTERVAL)
@@ -282,7 +282,7 @@ class Announcement:
     async def _claim_service_name(self, zeroconf: AsyncZeroconf) -> None:
         """Announce the services under the first free name, like _claim_hostname()."""
         while True:
-            self.service_name = _numbered(self._wanted_service_name, self._service_number)
+            self.service_name = _numbered(self._wanted_service_name, " ({})", self._service_number)
             # All services need the same name, so a conflict of one renames all of them
             self._infos = [self._describe(service) for service in self._services]
             results = await asyncio.gather(
@@ -369,8 +369,8 @@ async def _ignore_remote_clients(zeroconf: AsyncZeroconf) -> None:
         reader.transport.set_protocol(_LocalFilter(protocol))
 
 
-def _numbered(name: str, number: int) -> str:
+def _numbered(name: str, form: str, number: int) -> str:
     """Append the number, except for the first try. Shorten the name to what DNS allows."""
-    suffix = f"-{number}" if number > 1 else ""
+    suffix = form.format(number) if number > 1 else ""
     limit = _MAX_LABEL_BYTES - len(suffix)
     return name.encode()[:limit].decode(errors="ignore") + suffix
