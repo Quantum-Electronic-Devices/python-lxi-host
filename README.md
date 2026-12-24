@@ -290,7 +290,7 @@ device clear. A device clear only drops the commands that have not started yet.
 
 ## Development
 
-Python 3.12 or newer on Linux or Windows.
+Python 3.13 or newer on Linux or Windows.
 
     python -m pip install --require-hashes --only-binary :all: -r requirements-dev.txt
     python -m pip install --no-deps --no-build-isolation -e .
@@ -307,7 +307,7 @@ yet.
 this package should pin its libraries in the same way. After a change of the dependencies in
 `pyproject.toml`, or to get newer versions, write the file again with [uv](https://docs.astral.sh/uv/):
 
-    uv pip compile pyproject.toml --extra certificates --extra web --extra http2 --group build --group lint --group test --universal --python-version 3.12 --generate-hashes --upgrade -o requirements-dev.txt
+    uv pip compile pyproject.toml --extra certificates --extra web --extra http2 --group build --group lint --group test --universal --python-version 3.13 --generate-hashes --upgrade -o requirements-dev.txt
 
 ## Specifications
 

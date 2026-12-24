@@ -7,7 +7,7 @@ import ssl
 
 _logger = logging.getLogger(__name__)
 
-# close() has to wait for clients that have not finished the TLS handshake
+# A client that does not start the TLS handshake can't stay for long
 _HANDSHAKE_TIMEOUT = 5
 
 
@@ -50,6 +50,8 @@ class StreamServer:
         if self._server is None:
             return
         self._server.close()
+        # Also those that have not finished the TLS handshake
+        self._server.abort_clients()
         for connection in self._connections:
             connection.cancel()
         await asyncio.gather(*self._connections, return_exceptions=True)
@@ -61,10 +63,6 @@ class StreamServer:
         raise NotImplementedError
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if self._server is None or not self._server.is_serving():
-            # The TLS handshake ended after close() had cancelled the other connections
-            writer.transport.abort()
-            return
         # Not a coroutine function, so that close() knows every connection from the start
         connection = asyncio.create_task(self._serve(reader, writer))
         self._connections.add(connection)

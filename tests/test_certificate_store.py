@@ -1,6 +1,6 @@
 import asyncio
 import ssl
-from dataclasses import replace
+from copy import replace
 from datetime import UTC, datetime, timedelta
 
 import pytest

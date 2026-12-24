@@ -1,6 +1,6 @@
 import base64
 import re
-from dataclasses import replace
+from copy import replace
 from html import unescape
 from urllib.parse import urlencode
 
