@@ -18,8 +18,9 @@ from lxi_host.scpi import (
 class Bench:
     """An instrument that keeps its settings, and one client of it."""
 
-    def __init__(self):
-        self.instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
+    def __init__(self, impedance=None):
+        identity = Identity("Maker", "Model 1", "42", "1.0")
+        self.instrument = Instrument(identity, impedance=impedance)
         self.values = {}
         self.add("POWer", Number("W", 0, 5, default=1, step=Step(0.5)), value=1.0)
         self.add("TEMPerature", Number("CEL", 0, 50), value=25.0)
@@ -182,6 +183,65 @@ def test_saved_settings(bench):
     bench.ask("POW 0;*RCL 1")
     assert bench.values["POWer"] == 1
     assert bench.errors == "0"
+
+
+@pytest.fixture
+def matched_bench():
+    """An instrument with an impedance."""
+    bench = Bench(impedance=50)
+    bench.add("VOLTage", Number("V", -10, 10), value=5.0)
+    bench.instrument.add_unit_commands("W", "V")
+    return bench
+
+
+def test_power_as_voltage(matched_bench):
+    ask = matched_bench.ask
+    assert ask("POW 5 V;POW?;:VOLT 0.02 W;:VOLT?") == "0.5;1.0"
+    assert ask("UNIT:POW VOLT;POW?;:UNIT:VOLT DBMW;VOLT?") == "V;DBM"
+    assert ask("POW?;:VOLT?;:POW? MAX;:LIST?") == (
+        "5.0;13.0102999566398;15.8113883008419;7.07106781186548,2.23606797749979"
+    )
+    ask("POW 10;:VOLT 30;:LIST 5,1 W")
+    assert matched_bench.values["POWer"] == 2
+    assert matched_bench.values["VOLTage"] == pytest.approx(math.sqrt(50))
+    assert matched_bench.values["LIST"] == [0.5, 1]
+    ask("POW (MAX/2)")
+    assert matched_bench.values["POWer"] == pytest.approx(1.25)
+    ask("POW 5E3 MV")
+    assert matched_bench.values["POWer"] == 0.5
+    assert matched_bench.errors == "0"
+
+
+def test_change_the_impedance(matched_bench):
+    matched_bench.instrument.impedance = 100
+    matched_bench.ask("POW 5 V")
+    assert matched_bench.values["POWer"] == 0.25
+
+
+def test_block_as_voltage(matched_bench):
+    add_format_commands(matched_bench.instrument)
+    matched_bench.ask("UNIT:POW V;:FORM INT,8;:LIST #12\x05\x0a")
+    assert matched_bench.values["LIST"] == [0.5, 2]
+
+
+def test_negative_voltage(matched_bench):
+    """It has no matching power."""
+    matched_bench.ask("POW -5 V")
+    assert matched_bench.errors == "-222"
+    matched_bench.values["VOLTage"] = -5
+    assert matched_bench.ask("UNIT:VOLT W;:VOLT?") == "9.91E+37"
+
+
+def test_without_impedance(bench):
+    bench.ask("POW 5 V")
+    bench.ask("UNIT:POW V")
+    assert bench.errors == "-131,-141"
+
+
+@pytest.mark.parametrize("impedance", [0, -50, math.inf, math.nan])
+def test_wrong_impedance(impedance):
+    with pytest.raises(ValueError, match="positive"):
+        Bench(impedance)
 
 
 @pytest.fixture

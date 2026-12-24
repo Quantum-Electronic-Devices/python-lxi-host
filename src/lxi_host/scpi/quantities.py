@@ -31,6 +31,8 @@ _LOGARITHMIC_UNITS = {
     "DBUA": ("CURRent", Decimal("1E-6"), 20),
 }
 _QUANTITIES = {unit: row[0] for unit, row in (_LINEAR_UNITS | _LOGARITHMIC_UNITS).items()}
+# With the impedance, these can be converted into each other too
+_ELECTRICAL_QUANTITIES = ("POWer", "VOLTage")
 LOGARITHMIC_UNITS = frozenset(_LOGARITHMIC_UNITS)
 
 
@@ -44,25 +46,52 @@ def find_quantity(unit: str) -> str | None:
     return _QUANTITIES.get(unit)
 
 
-def find_related_units(unit: str) -> list[str]:
+def find_related_quantities(quantity: str, impedance: float | None = None) -> tuple[str, ...]:
+    """Return this quantity, and then the one that it can be converted into, if there is one."""
+    if impedance is None or quantity not in _ELECTRICAL_QUANTITIES:
+        return (quantity,)
+    return quantity, *(other for other in _ELECTRICAL_QUANTITIES if other != quantity)
+
+
+def find_related_units(unit: str, impedance: float | None = None) -> list[str]:
     """Return all units that this one can be converted into. It is the first one itself."""
     quantity = find_quantity(unit)
     if quantity is None:
         return [unit]
-    return [unit, *(name for name in _QUANTITIES if _QUANTITIES[name] == quantity and name != unit)]
+    names = [
+        name
+        for related_quantity in find_related_quantities(quantity, impedance)
+        for name in _QUANTITIES
+        if _QUANTITIES[name] == related_quantity
+    ]
+    return list(dict.fromkeys([unit, *names]))
 
 
-def convert(number: Decimal, unit: str, target: str) -> Decimal:
+def convert(number: Decimal, unit: str, target: str, impedance: float | None = None) -> Decimal:
     """Convert the number between two related units.
 
-    In a logarithmic unit, 0 W is minus infinity, and a number below 0 is not a number.
+    In a logarithmic unit, 0 W is minus infinity, and a number below 0 is not a number. That is
+    also so between power and voltage, which need the impedance in ohm.
     """
+    number = _convert_to_base(number, unit)
+    if impedance is not None and find_quantity(unit) != find_quantity(target):
+        if number < 0:
+            return Decimal("NaN")
+        resistance = Decimal(str(impedance))
+        is_power = find_quantity(unit) == "POWer"
+        number = (number * resistance).sqrt() if is_power else number**2 / resistance
+    return _convert_from_base(number, target)
+
+
+def _convert_to_base(number: Decimal, unit: str) -> Decimal:
     if unit in _LOGARITHMIC_UNITS:
         _, reference, factor = _LOGARITHMIC_UNITS[unit]
-        number = reference * 10 ** (number / factor)
-    else:
-        _, offset, multiplier = _LINEAR_UNITS[unit]
-        number = (number + offset) * multiplier
+        return reference * 10 ** (number / factor)
+    _, offset, multiplier = _LINEAR_UNITS[unit]
+    return (number + offset) * multiplier
+
+
+def _convert_from_base(number: Decimal, target: str) -> Decimal:
     if target in _LOGARITHMIC_UNITS:
         _, reference, factor = _LOGARITHMIC_UNITS[target]
         return factor * (number / reference).log10() if number >= 0 else Decimal("NaN")
