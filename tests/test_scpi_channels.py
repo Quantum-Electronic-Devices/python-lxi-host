@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import ChannelList, Identity, Instrument, ScpiError, Session
 
@@ -116,7 +115,7 @@ def run(channels, *messages):
     answers, errors = [], []
     for message in messages:
         session = Session(instrument)
-        answers.append(asyncio.run(session.execute(message)))
+        answers.append(run_shared(session.execute(message)))
         errors.append(int(session.errors.pop().split(",")[0]))
     return answers, errors, calls
 

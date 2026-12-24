@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Block, Identity, Instrument, ScpiError, Session, Text
 from lxi_host.scpi.parser import find_line, split_lines
@@ -66,7 +65,7 @@ def session():
     ],
 )
 def test_blocks_in_a_message(session, message, answer):
-    assert asyncio.run(session.execute(message)) == answer
+    assert run_shared(session.execute(message)) == answer
 
 
 def test_lines_with_blocks():

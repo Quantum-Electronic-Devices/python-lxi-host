@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     Identity,
@@ -29,13 +28,13 @@ def ask(instrument):
     """Send messages of one client that has already read the power-on event."""
     session = Session(instrument)
     session.status.clear()
-    return lambda message: asyncio.run(session.execute(message))
+    return lambda message: run_shared(session.execute(message))
 
 
 def test_new_client_sees_that_the_instrument_was_switched_on(instrument):
     first, second = Session(instrument), Session(instrument)
-    assert asyncio.run(first.execute("*ESR?;*ESR?")) == "128;0"
-    assert asyncio.run(second.execute("*ESR?;*STB?;*ESE?;*SRE?")) == "128;0;0;0"
+    assert run_shared(first.execute("*ESR?;*ESR?")) == "128;0"
+    assert run_shared(second.execute("*ESR?;*STB?;*ESE?;*SRE?")) == "128;0;0;0"
 
 
 @pytest.mark.parametrize(
@@ -158,7 +157,7 @@ def test_each_client_has_its_own_events(instrument):
     instrument.operation.set(Operation.SETTLING)
     late = Session(instrument)
     for session, answer in (first, "2;2"), (second, "2;2"), (late, "0;2"):
-        assert asyncio.run(session.execute("STAT:OPER:EVEN?;COND?")) == answer
+        assert run_shared(session.execute("STAT:OPER:EVEN?;COND?")) == answer
 
 
 @pytest.mark.parametrize(
@@ -189,37 +188,37 @@ def requests(instrument):
 
 def test_service_is_requested_for_each_new_reason(requests):
     session, status_bytes = requests
-    asyncio.run(session.execute("*SRE 36;*ESE 1"))
+    run_shared(session.execute("*SRE 36;*ESE 1"))
     assert status_bytes == []
-    asyncio.run(session.execute("*OPC"))
+    run_shared(session.execute("*OPC"))
     assert status_bytes == [32 + 64]
     # The client has not looked yet
-    asyncio.run(session.execute("FAIL -200"))
+    run_shared(session.execute("FAIL -200"))
     assert status_bytes == [32 + 64]
     assert session.status.poll(False) == 4 + 32 + 64
     assert session.status.poll(False) == 4 + 32
     # Neither the poll nor another error is a new reason, but the master summary stays
-    asyncio.run(session.execute("FAIL -200"))
+    run_shared(session.execute("FAIL -200"))
     assert status_bytes == [32 + 64]
-    assert asyncio.run(session.execute("*STB?")) == str(4 + 32 + 64)
+    assert run_shared(session.execute("*STB?")) == str(4 + 32 + 64)
     # A reason that comes back is a new one
-    asyncio.run(session.execute("*ESR?;*OPC"))
+    run_shared(session.execute("*ESR?;*OPC"))
     assert status_bytes == [32 + 64, 4 + 32 + 64]
 
 
 def test_service_request_ends_with_its_reason(requests):
     session, status_bytes = requests
-    asyncio.run(session.execute("*OPC;*ESE 1"))
+    run_shared(session.execute("*OPC;*ESE 1"))
     assert status_bytes == []
-    asyncio.run(session.execute("*SRE 32"))
+    run_shared(session.execute("*SRE 32"))
     assert status_bytes == [32 + 64]
-    asyncio.run(session.execute("*CLS"))
+    run_shared(session.execute("*CLS"))
     assert session.status.poll(False) == 0
 
 
 def test_an_error_requests_service_at_once(requests):
     session, status_bytes = requests
-    asyncio.run(session.execute("*SRE 4;WRONG"))
+    run_shared(session.execute("*SRE 4;WRONG"))
     assert status_bytes == [4 + 64]
 
 
@@ -242,7 +241,7 @@ def test_reset_restores_the_format_of_the_registers(instrument, ask):
 
     ask("FORM:SREG HEX")
     # Only for the client itself
-    assert asyncio.run(Session(instrument).execute("*ESR?")) == "128"
+    assert run_shared(Session(instrument).execute("*ESR?")) == "128"
     assert ask("*ESR?") == "#H0"
     assert ask("*RST;*ESR?;:FORM:SREG?") == "0;ASC"
 

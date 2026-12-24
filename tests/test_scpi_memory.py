@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     Boolean,
@@ -43,7 +42,7 @@ class Settings:
         self.session = Session(instrument)
 
     def ask(self, message):
-        return asyncio.run(self.session.execute(message))
+        return run_shared(self.session.execute(message))
 
 
 @pytest.fixture
@@ -120,7 +119,7 @@ def test_lists_of_numbers():
     memories = {}
     instrument.add_memory_commands(["TRACe"], memories=memories)
     # The saved text does not depend on the format that the client has chosen
-    asyncio.run(Session(instrument).execute("FORM REAL,64;*SAV 0;:TRAC 5;*RCL 0"))
+    run_shared(Session(instrument).execute("FORM REAL,64;*SAV 0;:TRAC 5;*RCL 0"))
     assert memories == {0: ":TRACE 1.0,2.0"}
     assert trace == [1, 2]
 

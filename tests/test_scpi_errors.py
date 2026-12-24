@@ -1,6 +1,7 @@
 import asyncio
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, NumericList, ScpiError, Session
 
@@ -50,7 +51,7 @@ def test_enabled_errors(commands, enabled):
 
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     instrument.command("*RST")(reset)
-    assert asyncio.run(Session(instrument).execute(f"SYST:ERR:{commands}")) == enabled
+    assert run_shared(Session(instrument).execute(f"SYST:ERR:{commands}")) == enabled
 
 
 def test_disabled_errors_still_set_the_event_register():

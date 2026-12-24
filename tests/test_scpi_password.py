@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, Number, Session
 
@@ -25,7 +24,7 @@ class Bench:
         self.password = password
 
     def ask(self, message, session=None):
-        return asyncio.run((session or self.session).execute(message))
+        return run_shared((session or self.session).execute(message))
 
     def errors(self):
         return self.ask(":SYST:ERR:CODE:ALL?")
