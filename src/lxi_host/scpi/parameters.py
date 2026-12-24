@@ -130,15 +130,28 @@ class Number:
             return float(factor * ratio.log10())
         return float(number * _multiplier(suffix, unit))
 
-    def _named_value(self, text: str) -> float:
+    def find_limit(self, name: str) -> float:
+        """Return the value of MINimum, MAXimum or DEFault, or raise a ScpiError."""
+        value = self._find_name(name.upper())
+        if value is None:
+            raise ScpiError(-108, name)
+        return value
+
+    def _find_name(self, text: str) -> float | None:
         names = {
             "MINimum": self.minimum,
             "MAXimum": self.maximum,
             "DEFault": self.default,
         }
         for name, value in names.items():
-            if text in split_mnemonic(name) and value is not None:
+            if text in split_mnemonic(name):
                 return value
+        return None
+
+    def _named_value(self, text: str) -> float:
+        value = self._find_name(text)
+        if value is not None:
+            return value
         if text[0] in "\"'":
             raise ScpiError(-158, text)
         if _CHARACTER_DATA.fullmatch(text):

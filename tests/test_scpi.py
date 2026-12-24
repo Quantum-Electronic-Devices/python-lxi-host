@@ -264,6 +264,42 @@ def test_answers(instrument, value, text):
     assert run(instrument, "VAL?") == (text, '0,"No error"')
 
 
+@pytest.mark.parametrize(
+    ("message", "answer", "error"),
+    [
+        ("VOLT? MAX", "5", 0),
+        ("VOLT? minimum;:VOLT?", "0.5;1", 0),
+        ("VOLT:LEV? DEF", None, -108),
+        ("VOLT? 3", None, -108),
+        ("VOLT? MAX,MAX", None, -108),
+        ("RANG? MIN,DEF", "1,3", 0),
+        ("RANG? MIN", None, -109),
+        # The other command has a parameter that is not a number, or does not exist
+        ("MODE? MAX", None, -108),
+        ("TEMP? MAX", None, -108),
+        ("CURR? MAX", "The program has the last word", 0),
+    ],
+)
+def test_queries_for_limits(instrument, message, answer, error):
+    record(instrument, "VOLTage[:LEVel]", Number("V", minimum=0.5, maximum=5))
+    record(instrument, "RANGe", Number(minimum=1), Number(default=3))
+    record(instrument, "MODE", Number(maximum=1), Boolean())
+    record(instrument, "CURRent", Number(maximum=1))
+
+    async def read(context):
+        return 1
+
+    for pattern in ("VOLTage[:LEVel]?", "RANGe?", "MODE?", "TEMPerature?"):
+        instrument.command(pattern)(read)
+
+    @instrument.command("CURRent?", Choice("MAXimum", optional=True))
+    async def read_current(context, name):
+        return "The program has the last word"
+
+    answer_and_error = run(instrument, message)
+    assert (answer_and_error[0], error_number(answer_and_error)) == (answer, error)
+
+
 def test_handler_decides_what_a_user_may_do(instrument):
     @instrument.command("OUTPut", Boolean())
     async def handler(context, state):

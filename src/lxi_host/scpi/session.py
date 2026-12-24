@@ -66,6 +66,8 @@ class Session:
 
     async def _run(self, unit: Unit) -> str | None:
         command, suffixes = self.instrument.find(unit.header)
+        if command.is_query and unit.parameters and not command.parameters:
+            return format_value(self.instrument.find_limits(unit.header, unit.parameters))
         values = command.parse(unit.parameters)
         context = Context(self.instrument, self.user, self.status, suffixes)
         try:

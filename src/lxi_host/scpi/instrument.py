@@ -8,7 +8,7 @@ from itertools import product
 from typing import Any, override
 
 from .errors import ErrorQueue, ScpiError
-from .parameters import ArbitraryText, Parameter, split_mnemonic
+from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
 from .status import Conditions, Status, add_status_commands
 from .system import add_system_commands
 
@@ -98,6 +98,10 @@ class Command:
         match = self._regex.fullmatch(header)
         return None if match is None else tuple(int(suffix or 1) for suffix in match.groups())
 
+    @property
+    def parameters(self) -> tuple[Parameter, ...]:
+        return self._parameters
+
     def parse(self, texts: list[str]) -> list[Any]:
         """Return the values of the parameters. Optional ones that are missing are left out."""
         if len(texts) > len(self._parameters):
@@ -129,6 +133,9 @@ class Instrument:
         In the pattern, upper case letters are the short form, brackets mark a part that can be
         left out, and # marks a numeric suffix: OUTPut#[:STATe]. It ends in ? for a query.
 
+        For a command such as SOURce:VOLTage with a Number, clients can also query the limits, with
+        SOURce:VOLTage? MAX. If there is a query without parameters, the library answers this.
+
         The function is called with a Context and the value of each parameter. A query returns a
         number, a bool, a str, a Word, a list of them, or ArbitraryText. To report an error, raise
         a ScpiError.
@@ -156,6 +163,22 @@ class Instrument:
             if suffixes is not None:
                 return command, suffixes
         raise ScpiError(-113, header)
+
+    def find_limits(self, header: str, names: list[str]) -> list[float]:
+        """Return the limits for a query such as VOLT? MAX, from the command that sets the value.
+
+        If it has several parameters, the client has to give a name for each of them.
+        """
+        try:
+            command, _ = self.find(header.removesuffix("?"))
+        except ScpiError:
+            raise ScpiError(-108, names[0]) from None
+        numbers = [item for item in command.parameters if isinstance(item, Number)]
+        if len(numbers) != len(command.parameters) or len(names) > len(numbers):
+            raise ScpiError(-108, names[0])
+        if len(names) < len(numbers):
+            raise ScpiError(-109)
+        return [number.find_limit(name) for number, name in zip(numbers, names, strict=True)]
 
 
 async def _identify(context: Context) -> ArbitraryText:
