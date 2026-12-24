@@ -200,6 +200,8 @@ server = HislipServer(
 )
 ```
 
+After the files have changed, `server.reload_certificate()` uses them for new clients.
+
 With SCRAM, clients prove that they know the password without sending it. The program stores keys
 instead of the password, and looks them up:
 

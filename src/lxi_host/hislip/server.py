@@ -151,12 +151,21 @@ class HislipServer(StreamServer):
     @override
     async def start(self) -> None:
         """Start to listen. Raises an OSError if the port is in use or a file can't be read."""
-        if self._certificate is not None and self._key is not None:
-            context = create_ssl_context(self._certificate, self._key)
-            self._security = self._security._replace(
-                ssl_context=context, end_point_binding=end_point_binding(self._certificate)
-            )
+        if self._certificate is not None:
+            self.reload_certificate()
         await super().start()
+
+    def reload_certificate(self) -> None:
+        """Read the two files again, and use them for clients that connect from now on.
+
+        Raises an OSError if this is not possible. Then the server keeps the old certificate.
+        """
+        if self._certificate is None or self._key is None:
+            raise RuntimeError("The server has no certificate")
+        self._security = self._security._replace(
+            ssl_context=create_ssl_context(self._certificate, self._key),
+            end_point_binding=end_point_binding(self._certificate),
+        )
 
     @override
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:

@@ -429,3 +429,37 @@ def test_descriptors(instrument, options, context, name):
             assert descriptors[2] == b"The connection is encrypted by requirement"
 
     asyncio.run(main())
+
+
+def test_reload_certificate(instrument, authority, context, tmp_path):
+    paths = {"certificate": tmp_path / "device.crt", "key": tmp_path / "device.key"}
+
+    def write():
+        certificate = authority.issue_cert("127.0.0.1")
+        certificate.cert_chain_pems[0].write_to_path(paths["certificate"])
+        certificate.private_key_pem.write_to_path(paths["key"])
+        return ssl.PEM_cert_to_DER_cert(paths["certificate"].read_text())
+
+    async def read_certificates(client):
+        await start_tls(client, context)
+        return {c.reader.tls.getpeercert(True) for c in (client.sync, client.asynchronous)}
+
+    async def main():
+        first = write()
+        async with running(instrument, **paths) as server:
+            before = await open_client(server)
+            second = write()
+            server.reload_certificate()
+            after = await open_client(server)
+            # A client that was there before gets the old certificate for both channels
+            assert await read_certificates(before) == {first}
+            assert await read_certificates(after) == {second}
+            # Files that are not valid change nothing
+            paths["certificate"].write_text("nonsense")
+            with pytest.raises(OSError):
+                server.reload_certificate()
+            assert await read_certificates(await open_client(server)) == {second}
+
+    asyncio.run(main())
+    with pytest.raises(RuntimeError, match="no certificate"):
+        HislipServer({}).reload_certificate()
