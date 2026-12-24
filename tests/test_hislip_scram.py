@@ -3,6 +3,7 @@ import base64
 import hashlib
 import ssl
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 from cryptography import x509
@@ -12,13 +13,13 @@ from scramp import ScramClient
 from scramp.core import CBindData
 from test_hislip_encryption import expect_fatal_error, open_client, start_tls
 from test_hislip_login import get_mechanisms, log_in
-from test_hislip_server import running
+from test_hislip_server import Client, Options, running
 
 from lxi_host._tls import end_point_binding
 from lxi_host.hislip import Message, MessageType, ScramKeys
 from lxi_host.hislip.login import LoginError, Success
 from lxi_host.hislip.scram import Scram, prepare
-from lxi_host.scpi import Identity, Instrument
+from lxi_host.scpi import Context, Identity, Instrument
 
 PLAIN, PLUS = "SCRAM-SHA-256", "SCRAM-SHA-256-PLUS"
 END_POINT, UNIQUE = "tls-server-end-point", "tls-unique"
@@ -33,38 +34,39 @@ KEYS = {
 }
 
 
-async def find_keys(user):
+async def find_keys(user: str) -> ScramKeys | None:
     if user == "error":
         raise ValueError("No database")
     return KEYS.get(user)
 
 
 @pytest.fixture
-def instrument():
+def instrument() -> Instrument:
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
 
     @instrument.command("USER?")
-    async def user(context):
+    async def user(context: Context) -> str:
         return str(context.user).encode("unicode-escape").decode()
 
     return instrument
 
 
 @pytest.fixture(autouse=True)
-def short_delay(monkeypatch):
+def short_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("lxi_host.hislip.server._REFUSAL_DELAY", 0)
 
 
 @pytest.fixture
-def options(files):
+def options(files: tuple[Path, Path]) -> Options:
     return {"certificate": files[0], "key": files[1], "find_scram_keys": find_keys}
 
 
-async def log_in_with_scram(client, mechanism, user, password, binding=None):
+async def log_in_with_scram(
+    client: Client, mechanism: str, user: str, password: str, binding: str | None = None
+) -> Message:
     """Log in like a real client, which also checks the server."""
-    if binding is not None:
-        binding = (binding, client.sync.reader.tls)
-    scram = ScramClient([mechanism], user, password, channel_binding=binding)
+    channel_binding = None if binding is None else (binding, client.sync.get_tls().tls)
+    scram = ScramClient([mechanism], user, password, channel_binding=channel_binding)
     question = await log_in(client, mechanism.encode(), scram.get_client_first().encode())
     assert question.type is MessageType.AUTHENTICATION_EXCHANGE
     scram.set_server_first(question.payload.decode())
@@ -86,10 +88,17 @@ async def log_in_with_scram(client, mechanism, user, password, binding=None):
         (PLUS, UNIQUE, ssl.TLSVersion.TLSv1_2),
     ],
 )
-def test_login(instrument, options, context, mechanism, binding, version):
+def test_login(
+    instrument: Instrument,
+    options: Options,
+    context: ssl.SSLContext,
+    mechanism: str,
+    binding: str | None,
+    version: ssl.TLSVersion,
+) -> None:
     context.minimum_version = context.maximum_version = version
 
-    async def main():
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client = await open_client(server)
             await start_tls(client, context)
@@ -106,8 +115,10 @@ def test_login(instrument, options, context, mechanism, binding, version):
 @pytest.mark.parametrize(
     ("user", "password"), [("Jürgen", "wrong"), ("nobody", "säcret"), ("nobody", "x")]
 )
-def test_wrong_password_or_user(instrument, options, context, user, password):
-    async def main():
+def test_wrong_password_or_user(
+    instrument: Instrument, options: Options, context: ssl.SSLContext, user: str, password: str
+) -> None:
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client = await open_client(server)
             await start_tls(client, context)
@@ -119,8 +130,10 @@ def test_wrong_password_or_user(instrument, options, context, user, password):
     asyncio.run(main())
 
 
-def test_someone_between_the_connections(instrument, options, context):
-    async def main():
+def test_someone_between_the_connections(
+    instrument: Instrument, options: Options, context: ssl.SSLContext
+) -> None:
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client, other = await open_client(server), await open_client(server)
             context.maximum_version = ssl.TLSVersion.TLSv1_2
@@ -128,7 +141,7 @@ def test_someone_between_the_connections(instrument, options, context):
             await start_tls(other, context)
             # The user has a TLS connection to someone else, who passes the login on
             scram = ScramClient(
-                [PLUS], "Jürgen", "säcret", channel_binding=(UNIQUE, other.sync.reader.tls)
+                [PLUS], "Jürgen", "säcret", channel_binding=(UNIQUE, other.sync.get_tls().tls)
             )
             question = await log_in(client, PLUS.encode(), scram.get_client_first().encode())
             scram.set_server_first(question.payload.decode())
@@ -153,8 +166,15 @@ def test_someone_between_the_connections(instrument, options, context):
         (PLAIN, "n,a=error,n=error,r=1", b"The password could not be checked"),
     ],
 )
-def test_refused_first_message(instrument, options, context, mechanism, message, text):
-    async def main():
+def test_refused_first_message(
+    instrument: Instrument,
+    options: Options,
+    context: ssl.SSLContext,
+    mechanism: str,
+    message: str,
+    text: bytes,
+) -> None:
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client = await open_client(server)
             # tls-unique does not exist with TLS 1.3
@@ -178,8 +198,10 @@ def test_refused_first_message(instrument, options, context, mechanism, message,
         (PLAIN, f"n,,n={'x' * 256},r=1"),
     ],
 )
-def test_malformed_first_message(instrument, options, context, mechanism, message):
-    async def main():
+def test_malformed_first_message(
+    instrument: Instrument, options: Options, context: ssl.SSLContext, mechanism: str, message: str
+) -> None:
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client = await open_client(server)
             await start_tls(client, context)
@@ -200,10 +222,11 @@ def test_malformed_first_message(instrument, options, context, mechanism, messag
         ("c=eSws,r={nonce},p=AAAA", LoginError),
     ],
 )
-def test_wrong_final_message(message, error):
-    async def main():
+def test_wrong_final_message(message: str, error: type[ValueError]) -> None:
+    async def main() -> None:
         scram = Scram(find_keys, {}, is_plus=False)
         question = await scram.answer("n,,n=Jürgen,r=abc".encode())
+        assert isinstance(question, bytes)
         nonce = question.decode().split(",")[0].removeprefix("r=")
         assert nonce.startswith("abc") and len(nonce) > 20
         with pytest.raises(error):
@@ -212,7 +235,7 @@ def test_wrong_final_message(message, error):
     asyncio.run(main())
 
 
-def test_example_of_the_standard(monkeypatch):
+def test_example_of_the_standard(monkeypatch: pytest.MonkeyPatch) -> None:
     # RFC 7677, chapter 3
     salt = base64.b64decode("W22ZaJ0SNY7soEsUEjb6gQ==")
     salted = hashlib.pbkdf2_hmac("sha256", b"pencil", salt, 4096)
@@ -221,10 +244,10 @@ def test_example_of_the_standard(monkeypatch):
         "lxi_host.hislip.scram.secrets.token_urlsafe", lambda _: "%hvYDpWUa2RaTCAfuxFIlj)hNlF$k0"
     )
 
-    async def find(user):
+    async def find(user: str) -> ScramKeys:
         return keys
 
-    async def main():
+    async def main() -> None:
         scram = Scram(find, {}, is_plus=False)
         question = await scram.answer(b"n,,n=user,r=rOprNGfwEbeRWgbNEkqO")
         assert question == (
@@ -240,7 +263,7 @@ def test_example_of_the_standard(monkeypatch):
     asyncio.run(main())
 
 
-def test_keys_as_text():
+def test_keys_as_text() -> None:
     keys = ScramKeys.from_text(LXI_EXAMPLE)
     assert str(keys) == LXI_EXAMPLE
     salted = hashlib.pbkdf2_hmac("sha256", b"123456", keys.salt, 4096)
@@ -265,19 +288,22 @@ def test_keys_as_text():
         ("\u06271\u0628", "\u06271\u0628"),
     ],
 )
-def test_prepared_text(text, prepared):
+def test_prepared_text(text: str, prepared: str) -> None:
     assert prepare(text) == prepared
 
 
 @pytest.mark.parametrize("text", ["", "\u00ad", "\x07", "\u06271", "\u0627a\u0628", "\u0221"])
-def test_text_that_is_not_allowed(text):
+def test_text_that_is_not_allowed(text: str) -> None:
     with pytest.raises(ValueError):
         prepare(text)
 
 
 @pytest.mark.parametrize("algorithm", [hashes.SHA256(), hashes.SHA384(), hashes.SHA512()])
 @pytest.mark.parametrize("kind", ["rsa", "ecdsa"])
-def test_end_point_binding(tmp_path, kind, algorithm):
+def test_end_point_binding(
+    tmp_path: Path, kind: str, algorithm: hashes.SHA256 | hashes.SHA384 | hashes.SHA512
+) -> None:
+    key: rsa.RSAPrivateKey | ec.EllipticCurvePrivateKey
     if kind == "rsa":
         key = rsa.generate_private_key(public_exponent=65537, key_size=2048)
     else:

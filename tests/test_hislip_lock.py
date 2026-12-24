@@ -1,4 +1,5 @@
 import asyncio
+from collections.abc import Awaitable, Callable
 
 import pytest
 from test_hislip_server import Client, record, running, slow_command
@@ -13,29 +14,29 @@ BEFORE_FIRST_ID = 0xFFFFFEFE
 
 
 @pytest.fixture
-def instrument():
+def instrument() -> Instrument:
     return Instrument(Identity("Maker", "Model 1", "42", "1.0"))
 
 
-async def request(client, key=b"", milliseconds=0):
+async def request(client: Client, key: bytes = b"", milliseconds: int = 0) -> int:
     response = await client.asynchronous.ask(MessageType.ASYNC_LOCK, REQUEST, milliseconds, key)
     assert response.type is MessageType.ASYNC_LOCK_RESPONSE
     return response.control_code
 
 
-async def release(client, message_id=BEFORE_FIRST_ID):
+async def release(client: Client, message_id: int = BEFORE_FIRST_ID) -> int:
     response = await client.asynchronous.ask(MessageType.ASYNC_LOCK, RELEASE, message_id)
     assert response.type is MessageType.ASYNC_LOCK_RESPONSE
     return response.control_code
 
 
-async def info(client):
+async def info(client: Client) -> tuple[int, int]:
     response = await client.asynchronous.ask(MessageType.ASYNC_LOCK_INFO)
     assert response.type is MessageType.ASYNC_LOCK_INFO_RESPONSE
     return response.control_code, response.parameter
 
 
-async def is_waiting(client):
+async def is_waiting(client: Client) -> bool:
     """True if a command of the client waits for the lock of another one."""
     client.write(b"*OPC?")
     try:
@@ -46,16 +47,19 @@ async def is_waiting(client):
     return False
 
 
-def run_with_clients(count, server_instrument, test):
-    async def main():
+def run_with_clients(
+    count: int, server_instrument: Instrument, test: Callable[[list[Client]], Awaitable[None]]
+) -> None:
+    async def main() -> None:
         async with running(server_instrument) as server:
-            await test(*[await Client.open(server) for _ in range(count)])
+            await test([await Client.open(server) for _ in range(count)])
 
     asyncio.run(main())
 
 
-def test_exclusive_lock(instrument):
-    async def test(first, second):
+def test_exclusive_lock(instrument: Instrument) -> None:
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         assert await release(first) == ERROR
         assert await info(second) == (0, 0)
         assert await request(first) == SUCCESS
@@ -77,8 +81,9 @@ def test_exclusive_lock(instrument):
     run_with_clients(2, instrument, test)
 
 
-def test_shared_lock(instrument):
-    async def test(first, second, third):
+def test_shared_lock(instrument: Instrument) -> None:
+    async def test(clients: list[Client]) -> None:
+        first, second, third = clients
         assert await request(first, b"key") == SUCCESS
         assert await request(first, b"key") == ERROR
         assert await request(second, b"other") == FAILED
@@ -98,8 +103,9 @@ def test_shared_lock(instrument):
     run_with_clients(3, instrument, test)
 
 
-def test_both_locks(instrument):
-    async def test(first, second, third):
+def test_both_locks(instrument: Instrument) -> None:
+    async def test(clients: list[Client]) -> None:
+        first, second, third = clients
         assert await request(first, b"key") == SUCCESS
         assert await request(second, b"key") == SUCCESS
         assert await request(first) == SUCCESS
@@ -118,8 +124,9 @@ def test_both_locks(instrument):
     run_with_clients(3, instrument, test)
 
 
-def test_request_waits_until_the_lock_is_free(instrument):
-    async def test(first, second):
+def test_request_waits_until_the_lock_is_free(instrument: Instrument) -> None:
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         assert await request(first) == SUCCESS
         waiting = asyncio.create_task(second.asynchronous.receive())
         second.asynchronous.send(MessageType.ASYNC_LOCK, REQUEST, 5000)
@@ -137,8 +144,9 @@ def test_request_waits_until_the_lock_is_free(instrument):
 
 
 @pytest.mark.parametrize("is_abrupt", [False, True])
-def test_locks_end_with_the_connection(instrument, is_abrupt):
-    async def test(first, second):
+def test_locks_end_with_the_connection(instrument: Instrument, is_abrupt: bool) -> None:
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         assert await request(first, b"key") == SUCCESS
         assert await request(first) == SUCCESS
         for channel in first.sync, first.asynchronous:
@@ -152,8 +160,9 @@ def test_locks_end_with_the_connection(instrument, is_abrupt):
     run_with_clients(2, instrument, test)
 
 
-def test_lock_is_kept_until_the_last_message_is_done(instrument):
-    async def test(first, second):
+def test_lock_is_kept_until_the_last_message_is_done(instrument: Instrument) -> None:
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         started, may_end = slow_command(instrument)
         assert await request(first) == SUCCESS
         # The release overtakes the command that it names
@@ -170,8 +179,9 @@ def test_lock_is_kept_until_the_last_message_is_done(instrument):
     run_with_clients(2, instrument, test)
 
 
-def test_release_after_the_message_numbers_start_again(instrument):
-    async def test(client):
+def test_release_after_the_message_numbers_start_again(instrument: Instrument) -> None:
+    async def test(clients: list[Client]) -> None:
+        [client] = clients
         client.next_id = 0xFFFFFFFE
         assert await request(client) == SUCCESS
         await client.query(b"*OPC?")
@@ -182,10 +192,11 @@ def test_release_after_the_message_numbers_start_again(instrument):
     run_with_clients(1, instrument, test)
 
 
-def test_command_that_waits_for_the_lock_ends_with_its_client(instrument):
+def test_command_that_waits_for_the_lock_ends_with_its_client(instrument: Instrument) -> None:
     calls = record(instrument, "ON")
 
-    async def test(first, second):
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         assert await request(first) == SUCCESS
         second.write(b"ON")
         second.sync.writer.close()
@@ -200,10 +211,11 @@ def test_command_that_waits_for_the_lock_ends_with_its_client(instrument):
     assert calls == []
 
 
-def test_device_clear_while_waiting_for_a_lock(instrument):
+def test_device_clear_while_waiting_for_a_lock(instrument: Instrument) -> None:
     calls = record(instrument, "ON")
 
-    async def test(first, second):
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         assert await request(first) == SUCCESS
         second.write(b"ON")
         second.asynchronous.send(MessageType.ASYNC_LOCK, REQUEST, 60_000)
@@ -223,8 +235,9 @@ def test_device_clear_while_waiting_for_a_lock(instrument):
     assert calls == []
 
 
-def test_device_clear_keeps_locks_but_ends_a_release(instrument):
-    async def test(first, second):
+def test_device_clear_keeps_locks_but_ends_a_release(instrument: Instrument) -> None:
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         for expected in (1, 1), (0, 0):
             if expected == (1, 1):
                 assert await request(first) == SUCCESS
@@ -240,14 +253,15 @@ def test_device_clear_keeps_locks_but_ends_a_release(instrument):
     run_with_clients(2, instrument, test)
 
 
-def test_release_without_a_lock():
+def test_release_without_a_lock() -> None:
     assert InstrumentLock().release(object()) == ERROR
 
 
-def test_scpi_lock_ends_with_the_connection(instrument):
+def test_scpi_lock_ends_with_the_connection(instrument: Instrument) -> None:
     instrument.add_lock_commands()
 
-    async def test(first, second):
+    async def test(clients: list[Client]) -> None:
+        first, second = clients
         assert await first.query(b"SYST:LOCK:REQ?") == b"1\n"
         assert await second.query(b"SYST:LOCK:REQ?") == b"0\n"
         first.sync.writer.close()

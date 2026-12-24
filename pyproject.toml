@@ -80,3 +80,7 @@ line-length = 100
 
 [tool.ruff.lint]
 select = ["E", "F", "W", "I", "B", "UP", "ASYNC"]
+
+[tool.ruff.lint.per-file-ignores]
+# The tests only write small files
+"tests/*" = ["ASYNC240"]

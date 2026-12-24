@@ -1,8 +1,13 @@
 import asyncio
+import ssl
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Self, TypedDict, Unpack
 
 import pytest
 
+from lxi_host.client_certificates import ClientCertificates
 from lxi_host.hislip import (
     ErrorCode,
     FatalErrorCode,
@@ -11,7 +16,9 @@ from lxi_host.hislip import (
     MessageType,
     read_message,
 )
-from lxi_host.scpi import Block, Identity, Instrument, Questionable
+from lxi_host.hislip.login import PasswordCheck
+from lxi_host.hislip.scram import ScramKeyLookup
+from lxi_host.scpi import Block, Context, Identity, Instrument, Questionable
 
 TIMEOUT = 10
 FIRST_ID = 0xFFFFFF00
@@ -19,12 +26,28 @@ IDENTITY = b"Maker,Model 1,42,1.0\n"
 
 
 @pytest.fixture
-def instrument():
+def instrument() -> Instrument:
     return Instrument(Identity("Maker", "Model 1", "42", "1.0"))
 
 
+class Options(TypedDict, total=False):
+    """The options of a HislipServer."""
+
+    certificate: Path
+    key: Path
+    max_clients: int
+    max_message_length: int
+    require_encryption: bool
+    require_login: bool
+    check_password: PasswordCheck
+    find_scram_keys: ScramKeyLookup
+    client_certificates: ClientCertificates
+
+
 @asynccontextmanager
-async def running(instrument, **options):
+async def running(
+    instrument: Instrument | dict[str, Instrument], **options: Unpack[Options]
+) -> AsyncIterator[HislipServer]:
     instruments = instrument if isinstance(instrument, dict) else {"hislip0": instrument}
     server = HislipServer(instruments, "127.0.0.1", 0, **options)
     await server.start()
@@ -36,53 +59,135 @@ async def running(instrument, **options):
 
 
 class Channel:
+    def __init__(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        self.reader = reader
+        self.writer = writer
+        self.tls: Tls | None = None
+
     @classmethod
-    async def open(cls, server):
-        self = cls()
-        self.reader, self.writer = await asyncio.open_connection("127.0.0.1", server.port)
-        return self
+    async def open(cls, server: HislipServer) -> Self:
+        return cls(*await asyncio.open_connection("127.0.0.1", server.port))
 
-    def send(self, *args, **options):
-        self.writer.write(bytes(Message(*args, **options)))
+    def send(
+        self,
+        message_type: MessageType,
+        control_code: int = 0,
+        parameter: int = 0,
+        payload: bytes = b"",
+    ) -> None:
+        message = Message(message_type, control_code, parameter, payload)
+        (self.tls or self.writer).write(bytes(message))
 
-    async def receive(self):
-        return await read_message(self.reader, 1 << 30)
+    async def read(self) -> Message | None:
+        """Return the next message, or None if the server has closed the connection."""
+        return await read_message(self.tls or self.reader, 1 << 30)
 
-    async def ask(self, *args, **options):
-        self.send(*args, **options)
+    async def receive(self) -> Message:
+        message = await self.read()
+        assert message is not None
+        return message
+
+    async def ask(
+        self,
+        message_type: MessageType,
+        control_code: int = 0,
+        parameter: int = 0,
+        payload: bytes = b"",
+    ) -> Message:
+        self.send(message_type, control_code, parameter, payload)
         return await self.receive()
+
+    def get_tls(self) -> "Tls":
+        assert self.tls is not None
+        return self.tls
+
+
+class Tls:
+    """The client side of TLS for a channel, which uses it from start() to end()."""
+
+    def __init__(self, channel: Channel, context: ssl.SSLContext) -> None:
+        self.channel = channel
+        self.reader, self.writer = channel.reader, channel.writer
+        self.incoming, self.outgoing = ssl.MemoryBIO(), ssl.MemoryBIO()
+        self.tls = context.wrap_bio(self.incoming, self.outgoing, server_hostname="127.0.0.1")
+
+    async def run[**P, T](self, step: Callable[P, T], *args: P.args, **options: P.kwargs) -> T:
+        while True:
+            try:
+                return step(*args, **options)
+            except ssl.SSLWantReadError:
+                pass
+            finally:
+                if self.outgoing.pending:
+                    self.writer.write(self.outgoing.read())
+            data = await self.reader.read(65536)
+            if data:
+                self.incoming.write(data)
+            else:
+                self.incoming.write_eof()
+
+    async def start(self) -> None:
+        await self.run(self.tls.do_handshake)
+        self.channel.tls = self
+
+    async def end(self) -> None:
+        await self.run(self.tls.unwrap)
+        assert not self.incoming.pending
+        self.channel.tls = None
+
+    async def readexactly(self, count: int) -> bytes:
+        data = b""
+        while len(data) < count:
+            part = await self.run(self.tls.read, count - len(data))
+            if not part:
+                raise asyncio.IncompleteReadError(data, count)
+            data += part
+        return data
+
+    def write(self, data: bytes) -> None:
+        self.tls.write(data)
+        self.writer.write(self.outgoing.read())
 
 
 class Client:
     """A client that sends exactly what a test wants, right or wrong."""
 
-    @classmethod
-    async def open(cls, server, name=b"hislip0", version=0x0101):
-        self = cls()
-        self.sync = await Channel.open(server)
-        self.response = await self.sync.ask(MessageType.INITIALIZE, 0, version << 16, name)
-        assert self.response.type is MessageType.INITIALIZE_RESPONSE
-        self.asynchronous = await Channel.open(server)
-        response = await self.asynchronous.ask(
-            MessageType.ASYNC_INITIALIZE, 0, self.response.parameter & 0xFFFF
-        )
-        assert response == Message(MessageType.ASYNC_INITIALIZE_RESPONSE)
+    def __init__(self, sync: Channel, asynchronous: Channel, response: Message) -> None:
+        self.sync = sync
+        self.asynchronous = asynchronous
+        self.response = response
+        """The answer to the first message."""
         self.next_id = FIRST_ID
-        return self
 
-    def write(self, text, delivered=False, message_type=MessageType.DATA_END):
+    @classmethod
+    async def open(
+        cls, server: HislipServer, name: bytes = b"hislip0", version: int = 0x0101
+    ) -> Self:
+        sync = await Channel.open(server)
+        response = await sync.ask(MessageType.INITIALIZE, 0, version << 16, name)
+        assert response.type is MessageType.INITIALIZE_RESPONSE
+        asynchronous = await Channel.open(server)
+        answer = await asynchronous.ask(
+            MessageType.ASYNC_INITIALIZE, 0, response.parameter & 0xFFFF
+        )
+        assert answer.type is MessageType.ASYNC_INITIALIZE_RESPONSE
+        return cls(sync, asynchronous, response)
+
+    def write(
+        self, text: bytes, delivered: bool = False, message_type: MessageType = MessageType.DATA_END
+    ) -> int:
         message_id = self.next_id
         self.next_id = (self.next_id + 2) & 0xFFFFFFFF
         self.sync.send(message_type, int(delivered), message_id, text)
         return message_id
 
-    async def query(self, text, delivered=False):
+    async def query(self, text: bytes, delivered: bool = False) -> bytes:
         message_id = self.write(text, delivered)
         answer = await self.sync.receive()
         assert (answer.type, answer.parameter) == (MessageType.DATA_END, message_id)
         return answer.payload
 
-    async def status(self, message_id, delivered=False):
+    async def status(self, message_id: int, delivered: bool = False) -> int:
         response = await self.asynchronous.ask(
             MessageType.ASYNC_STATUS_QUERY, int(delivered), message_id
         )
@@ -90,12 +195,12 @@ class Client:
         return response.control_code
 
 
-def slow_command(instrument):
+def slow_command(instrument: Instrument) -> tuple[asyncio.Event, asyncio.Event]:
     """Add a query that waits for release after it has set started."""
     started, release = asyncio.Event(), asyncio.Event()
 
     @instrument.command("SLOW?")
-    async def slow(context):
+    async def slow(context: Context) -> int:
         started.set()
         await release.wait()
         return 1
@@ -103,18 +208,18 @@ def slow_command(instrument):
     return started, release
 
 
-def record(instrument, pattern):
-    calls = []
+def record(instrument: Instrument, pattern: str) -> list[str]:
+    calls: list[str] = []
 
     @instrument.command(pattern)
-    async def handler(context):
+    async def handler(context: Context) -> None:
         calls.append(pattern)
 
     return calls
 
 
-def test_queries(instrument):
-    async def main():
+def test_queries(instrument: Instrument) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             assert client.response.control_code == 0
@@ -129,8 +234,8 @@ def test_queries(instrument):
 
 
 @pytest.mark.parametrize(("offered", "agreed"), [(0x0100, 0x0100), (0x0300, 0x0200)])
-def test_lower_version_is_used(instrument, offered, agreed):
-    async def main():
+def test_lower_version_is_used(instrument: Instrument, offered: int, agreed: int) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server, version=offered)
             assert client.response.parameter >> 16 == agreed
@@ -138,8 +243,8 @@ def test_lower_version_is_used(instrument, offered, agreed):
     asyncio.run(main())
 
 
-def test_instruments_can_change_while_the_server_runs(instrument):
-    async def main():
+def test_instruments_can_change_while_the_server_runs(instrument: Instrument) -> None:
+    async def main() -> None:
         instruments = {"hislip0": instrument}
         async with running(instruments) as server:
             instruments["second"] = Instrument(Identity("Maker", "Model 2", "43", "1.0"))
@@ -156,18 +261,20 @@ def test_instruments_can_change_while_the_server_runs(instrument):
                 error = await channel.ask(MessageType.INITIALIZE, 0, 0x01010000, name)
                 assert error.type is MessageType.FATAL_ERROR
                 assert error.control_code == FatalErrorCode.INVALID_INITIALIZATION
-                assert await channel.receive() is None
+                assert await channel.read() is None
 
     asyncio.run(main())
 
 
-def test_wrong_ways_to_connect(instrument):
-    async def fails(channel, code, *message):
-        error = await channel.ask(*message)
+def test_wrong_ways_to_connect(instrument: Instrument) -> None:
+    async def fails(
+        channel: Channel, code: FatalErrorCode, message_type: MessageType, parameter: int = 0
+    ) -> None:
+        error = await channel.ask(message_type, 0, parameter)
         assert (error.type, error.control_code) == (MessageType.FATAL_ERROR, code)
-        assert await channel.receive() is None
+        assert await channel.read() is None
 
-    async def main():
+    async def main() -> None:
         async with running(instrument, max_clients=1) as server:
             channel = await Channel.open(server)
             await fails(channel, FatalErrorCode.INVALID_INITIALIZATION, MessageType.DATA_END)
@@ -181,7 +288,8 @@ def test_wrong_ways_to_connect(instrument):
                 await fails(
                     await Channel.open(server),
                     FatalErrorCode.INVALID_INITIALIZATION,
-                    *(MessageType.ASYNC_INITIALIZE, 0, wrong_id),
+                    MessageType.ASYNC_INITIALIZE,
+                    wrong_id,
                 )
             await fails(
                 await Channel.open(server), FatalErrorCode.TOO_MANY_CLIENTS, MessageType.INITIALIZE
@@ -192,10 +300,10 @@ def test_wrong_ways_to_connect(instrument):
     asyncio.run(main())
 
 
-def test_command_before_the_asynchronous_channel_is_not_run(instrument):
+def test_command_before_the_asynchronous_channel_is_not_run(instrument: Instrument) -> None:
     calls = record(instrument, "ON")
 
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             channel = await Channel.open(server)
             await channel.ask(MessageType.INITIALIZE, 0, 0x01010000)
@@ -206,8 +314,8 @@ def test_command_before_the_asynchronous_channel_is_not_run(instrument):
     assert calls == []
 
 
-def test_unknown_messages_do_not_end_the_connection(instrument):
-    async def main():
+def test_unknown_messages_do_not_end_the_connection(instrument: Instrument) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             for channel in client.sync, client.asynchronous:
@@ -225,12 +333,12 @@ def test_unknown_messages_do_not_end_the_connection(instrument):
     asyncio.run(main())
 
 
-def test_newlines_in_blocks(instrument):
+def test_newlines_in_blocks(instrument: Instrument) -> None:
     @instrument.command("DATA?", Block())
-    async def data(context, value):
+    async def data(context: Context, value: bytes) -> bytes:
         return value
 
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             block = b"#3256" + bytes(range(256))
@@ -240,12 +348,12 @@ def test_newlines_in_blocks(instrument):
     asyncio.run(main())
 
 
-def test_long_answer_is_split(instrument):
+def test_long_answer_is_split(instrument: Instrument) -> None:
     @instrument.command("LONG?")
-    async def long(context):
+    async def long(context: Context) -> str:
         return "1" * 250
 
-    async def main():
+    async def main() -> None:
         async with running(instrument, max_message_length=1000) as server:
             client = await Client.open(server)
             response = await client.asynchronous.ask(
@@ -263,10 +371,12 @@ def test_long_answer_is_split(instrument):
 
 
 @pytest.mark.parametrize("lengths", [[1001], [600, 600], [1001, 3], [3, 1001], [3, 1001, 3]])
-def test_no_part_of_a_message_that_is_too_long_is_run(instrument, lengths):
+def test_no_part_of_a_message_that_is_too_long_is_run(
+    instrument: Instrument, lengths: list[int]
+) -> None:
     calls = record(instrument, "ON")
 
-    async def main():
+    async def main() -> None:
         async with running(instrument, max_message_length=1000) as server:
             client = await Client.open(server)
             for number, length in enumerate(lengths, start=1):
@@ -284,8 +394,8 @@ def test_no_part_of_a_message_that_is_too_long_is_run(instrument, lengths):
     assert calls == []
 
 
-def test_status_query_shows_an_unread_answer(instrument):
-    async def main():
+def test_status_query_shows_an_unread_answer(instrument: Instrument) -> None:
+    async def main() -> None:
         started, release = slow_command(instrument)
         async with running(instrument) as server:
             client = await Client.open(server)
@@ -311,8 +421,8 @@ def test_status_query_shows_an_unread_answer(instrument):
     asyncio.run(main())
 
 
-def test_answer_that_the_client_did_not_wait_for_is_dropped(instrument):
-    async def main():
+def test_answer_that_the_client_did_not_wait_for_is_dropped(instrument: Instrument) -> None:
+    async def main() -> None:
         started, release = slow_command(instrument)
         async with running(instrument) as server:
             client = await Client.open(server)
@@ -336,8 +446,8 @@ def test_answer_that_the_client_did_not_wait_for_is_dropped(instrument):
     asyncio.run(main())
 
 
-def test_answer_that_the_client_did_not_read_is_an_error(instrument):
-    async def main():
+def test_answer_that_the_client_did_not_read_is_an_error(instrument: Instrument) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             await client.query(b"*IDN?")
@@ -348,8 +458,8 @@ def test_answer_that_the_client_did_not_read_is_an_error(instrument):
     asyncio.run(main())
 
 
-def test_two_messages_in_one(instrument):
-    async def main():
+def test_two_messages_in_one(instrument: Instrument) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             assert await client.query(b"*CLS\n*OPC?\n") == b"1\n"
@@ -359,10 +469,10 @@ def test_two_messages_in_one(instrument):
 
 
 @pytest.mark.parametrize("mode", [0, 1])
-def test_device_clear(instrument, mode):
+def test_device_clear(instrument: Instrument, mode: int) -> None:
     calls = record(instrument, "ON")
 
-    async def main():
+    async def main() -> None:
         started, release = slow_command(instrument)
         async with running(instrument) as server:
             client = await Client.open(server)
@@ -384,7 +494,7 @@ def test_device_clear(instrument, mode):
     assert calls == []
 
 
-async def clear(client, mode, previous_mode):
+async def clear(client: Client, mode: int, previous_mode: int) -> None:
     """Clear the device and choose the mode, 1 for overlapped and 0 for synchronized."""
     response = await client.asynchronous.ask(MessageType.ASYNC_DEVICE_CLEAR)
     assert response == Message(MessageType.ASYNC_DEVICE_CLEAR_ACKNOWLEDGE, previous_mode)
@@ -393,9 +503,9 @@ async def clear(client, mode, previous_mode):
     client.next_id = FIRST_ID
 
 
-def test_overlapped_mode_keeps_all_answers(instrument):
+def test_overlapped_mode_keeps_all_answers(instrument: Instrument) -> None:
     # As in the LXI Test Procedures
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             await clear(client, 1, 0)
@@ -420,8 +530,8 @@ def test_overlapped_mode_keeps_all_answers(instrument):
     asyncio.run(main())
 
 
-def test_status_in_overlapped_mode(instrument):
-    async def main():
+def test_status_in_overlapped_mode(instrument: Instrument) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             await clear(client, 1, 0)
@@ -444,8 +554,8 @@ def test_status_in_overlapped_mode(instrument):
     asyncio.run(main())
 
 
-def test_long_answer_in_overlapped_mode(instrument):
-    async def main():
+def test_long_answer_in_overlapped_mode(instrument: Instrument) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             await client.asynchronous.ask(
@@ -461,10 +571,10 @@ def test_long_answer_in_overlapped_mode(instrument):
     asyncio.run(main())
 
 
-def test_trigger(instrument):
+def test_trigger(instrument: Instrument) -> None:
     calls = record(instrument, "*TRG")
 
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             client.write(b"", message_type=MessageType.TRIGGER)
@@ -475,13 +585,15 @@ def test_trigger(instrument):
 
 
 @pytest.mark.parametrize("order", [(0, 1), (1, 0)])
-def test_last_commands_are_run_after_the_client_has_closed(instrument, order):
-    async def main():
+def test_last_commands_are_run_after_the_client_has_closed(
+    instrument: Instrument, order: tuple[int, int]
+) -> None:
+    async def main() -> None:
         started, release = slow_command(instrument)
         done = asyncio.Event()
 
         @instrument.command("OFF")
-        async def off(context):
+        async def off(context: Context) -> None:
             done.set()
 
         async with running(instrument) as server:
@@ -498,8 +610,8 @@ def test_last_commands_are_run_after_the_client_has_closed(instrument, order):
     asyncio.run(main())
 
 
-def test_close_ends_connections_and_running_commands(instrument):
-    async def main():
+def test_close_ends_connections_and_running_commands(instrument: Instrument) -> None:
+    async def main() -> None:
         started, _ = slow_command(instrument)
         async with running(instrument) as server:
             idle, busy = await Client.open(server), await Client.open(server)
@@ -510,16 +622,16 @@ def test_close_ends_connections_and_running_commands(instrument):
             await server.close()
             for channel in idle.sync, idle.asynchronous, busy.sync, busy.asynchronous, half:
                 try:
-                    assert await channel.receive() is None
+                    assert await channel.read() is None
                 except ConnectionError:
                     pass
 
     asyncio.run(main())
 
 
-def test_service_request_for_an_answer(instrument):
+def test_service_request_for_an_answer(instrument: Instrument) -> None:
     # As in the LXI Test Procedures
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             client, other = await Client.open(server), await Client.open(server)
             client.write(b"*CLS;*ESE 32;*SRE 48\n")
@@ -538,8 +650,8 @@ def test_service_request_for_an_answer(instrument):
     asyncio.run(main())
 
 
-def test_service_request_for_a_condition(instrument):
-    async def main():
+def test_service_request_for_a_condition(instrument: Instrument) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             message = b"*CLS;*SRE 8;STAT:QUES:ENAB 1;*OPC?\n"
@@ -564,8 +676,8 @@ def test_service_request_for_a_condition(instrument):
 
 
 @pytest.mark.parametrize("start", [b"", b"HS"])
-def test_client_leaves_before_its_first_message(instrument, start):
-    async def main():
+def test_client_leaves_before_its_first_message(instrument: Instrument, start: bytes) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             channel = await Channel.open(server)
             channel.writer.write(start)
@@ -576,10 +688,12 @@ def test_client_leaves_before_its_first_message(instrument, start):
     asyncio.run(main())
 
 
-def test_client_without_a_second_channel_is_disconnected(instrument, monkeypatch):
+def test_client_without_a_second_channel_is_disconnected(
+    instrument: Instrument, monkeypatch: pytest.MonkeyPatch
+) -> None:
     monkeypatch.setattr("lxi_host.hislip.server._SETUP_TIMEOUT", 0.1)
 
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             channel = await Channel.open(server)
             await channel.ask(MessageType.INITIALIZE, 0, 0x0101 << 16, b"hislip0")
@@ -592,11 +706,13 @@ def test_client_without_a_second_channel_is_disconnected(instrument, monkeypatch
     asyncio.run(main())
 
 
-def test_each_session_has_its_own_id(instrument, monkeypatch):
+def test_each_session_has_its_own_id(
+    instrument: Instrument, monkeypatch: pytest.MonkeyPatch
+) -> None:
     ids = iter([7, 7, 7, 8])
     monkeypatch.setattr("lxi_host.hislip.server.secrets.randbelow", lambda limit: next(ids))
 
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             clients = [await Client.open(server) for _ in range(2)]
             assert [client.response.parameter & 0xFFFF for client in clients] == [7, 8]
@@ -605,8 +721,8 @@ def test_each_session_has_its_own_id(instrument, monkeypatch):
 
 
 @pytest.mark.parametrize("name", ["sync", "asynchronous"])
-def test_connection_breaks_inside_a_message(instrument, name):
-    async def main():
+def test_connection_breaks_inside_a_message(instrument: Instrument, name: str) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             assert await client.query(b"*OPC?") == b"1\n"
@@ -619,8 +735,8 @@ def test_connection_breaks_inside_a_message(instrument, name):
 
 
 @pytest.mark.parametrize("name", ["sync", "asynchronous"])
-def test_error_messages_of_a_client(instrument, name):
-    async def main():
+def test_error_messages_of_a_client(instrument: Instrument, name: str) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             channel = getattr(client, name)
@@ -635,8 +751,8 @@ def test_error_messages_of_a_client(instrument, name):
 
 
 @pytest.mark.parametrize("name", ["sync", "asynchronous"])
-def test_fatal_errors_end_both_channels(instrument, name):
-    async def main():
+def test_fatal_errors_end_both_channels(instrument: Instrument, name: str) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             getattr(client, name).send(MessageType.INITIALIZE)
@@ -655,8 +771,10 @@ def test_fatal_errors_end_both_channels(instrument, name):
         (Message(MessageType.ASYNC_LOCK, 5), ErrorCode.UNKNOWN_CONTROL_CODE),
     ],
 )
-def test_wrong_values_on_the_asynchronous_channel(instrument, message, code):
-    async def main():
+def test_wrong_values_on_the_asynchronous_channel(
+    instrument: Instrument, message: Message, code: ErrorCode
+) -> None:
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             client.asynchronous.writer.write(bytes(message))
@@ -667,8 +785,8 @@ def test_wrong_values_on_the_asynchronous_channel(instrument, message, code):
     asyncio.run(main())
 
 
-def test_client_leaves_while_its_query_runs(instrument):
-    async def main():
+def test_client_leaves_while_its_query_runs(instrument: Instrument) -> None:
+    async def main() -> None:
         started, release = slow_command(instrument)
         async with running(instrument) as server:
             client = await Client.open(server)
@@ -679,13 +797,13 @@ def test_client_leaves_while_its_query_runs(instrument):
             release.set()
             # The client has only finished sending, so it still gets the answer
             assert (await client.sync.receive()).payload == b"1\n"
-            assert await client.sync.receive() is None
+            assert await client.sync.read() is None
 
     asyncio.run(main())
 
 
-def test_condition_changes_while_a_client_leaves(instrument):
-    async def main():
+def test_condition_changes_while_a_client_leaves(instrument: Instrument) -> None:
+    async def main() -> None:
         started, release = slow_command(instrument)
         async with running(instrument) as server:
             client = await Client.open(server)
@@ -702,14 +820,14 @@ def test_condition_changes_while_a_client_leaves(instrument):
     asyncio.run(main())
 
 
-def test_device_clear_stops_a_long_answer(instrument):
+def test_device_clear_stops_a_long_answer(instrument: Instrument) -> None:
     size = 50_000_000
 
     @instrument.command("LONG?")
-    async def long(context):
+    async def long(context: Context) -> str:
         return "x" * size
 
-    async def main():
+    async def main() -> None:
         async with running(instrument) as server:
             client = await Client.open(server)
             client.write(b"LONG?")
