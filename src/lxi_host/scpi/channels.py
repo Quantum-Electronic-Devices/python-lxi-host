@@ -3,7 +3,7 @@
 import itertools
 import math
 import re
-from collections.abc import Mapping
+from collections.abc import Container, Mapping
 
 from .errors import ScpiError
 from .instrument import Context, Instrument
@@ -73,7 +73,7 @@ class ChannelList:
         async def define(
             context: Context, path: str, channels: list[int] | list[tuple[int, ...]]
         ) -> None:
-            _add_name(self._paths, path, ",".join(map(self._format, channels)))
+            _add_name(self._paths, path, ",".join(map(self._format, channels)), self._module_names)
 
         @instrument.command("ROUTe:PATH[:DEFine]?", _Name())
         async def read(context: Context, path: str) -> str:
@@ -92,7 +92,7 @@ class ChannelList:
         async def define(context: Context, name: str, module: float) -> None:
             if round(module) not in self._modules:
                 raise ScpiError(-222, f"there is no module {round(module)}")
-            _add_name(self._module_names, name, round(module))
+            _add_name(self._module_names, name, round(module), self._paths)
 
         @instrument.command("ROUTe:MODule[:DEFine]?", _Name())
         async def read(context: Context, name: str) -> int:
@@ -194,7 +194,10 @@ def _add_name_commands[T](instrument: Instrument, node: str, names: dict[str, T]
         names.clear()
 
 
-def _add_name[T](names: dict[str, T], name: str, value: T) -> None:
+def _add_name[T](names: dict[str, T], name: str, value: T, others: Container[str]) -> None:
+    if name in others:
+        # A name can only stand for one thing (SCPI-99, chapter 11)
+        raise ScpiError(-293, name)
     if name not in names and len(names) >= _MAX_NAMES:
         raise ScpiError(-291, f"there are already {_MAX_NAMES} names")
     names[name] = value

@@ -6,7 +6,7 @@ from lxi_host.scpi import ChannelList, Identity, Instrument, ScpiError, Session
 
 SWITCH = ChannelList(range(1, 11))
 MATRIX = ChannelList(range(1, 3), range(1, 9))
-MODULES = ChannelList(modules={1: SWITCH, 20: MATRIX, 30: ChannelList(range(20_000))})
+MODULES = {1: SWITCH, 20: MATRIX, 30: ChannelList(range(20_000))}
 
 
 @pytest.mark.parametrize(
@@ -48,7 +48,7 @@ def test_channels_with_two_dimensions(text, channels):
     ],
 )
 def test_channels_of_modules(text, channels):
-    assert MODULES.parse(text) == channels
+    assert ChannelList(modules=MODULES).parse(text) == channels
 
 
 def test_channels_with_gaps():
@@ -76,17 +76,17 @@ def test_channels_with_gaps():
         (MATRIX, "(@1!1:2)", -171),
         (MATRIX, "(@3!1)", -222),
         (SWITCH, "(@1(1))", -171),
-        (MODULES, "(@1)", -171),
-        (MODULES, "(@1())", -171),
-        (MODULES, "(@(1))", -171),
-        (MODULES, "(@1(1)", -171),
-        (MODULES, "(@1((1)))", -171),
-        (MODULES, "(@1V(1))", -171),
-        (MODULES, "(@1(1)2)", -171),
-        (MODULES, "(@2(1))", -222),
-        (MODULES, "(@1(11))", -222),
-        (MODULES, "(@RELAYS(1))", -292),
-        (MODULES, "(@30(0:5999),30(0:5999))", -223),
+        (ChannelList(modules=MODULES), "(@1)", -171),
+        (ChannelList(modules=MODULES), "(@1())", -171),
+        (ChannelList(modules=MODULES), "(@(1))", -171),
+        (ChannelList(modules=MODULES), "(@1(1)", -171),
+        (ChannelList(modules=MODULES), "(@1((1)))", -171),
+        (ChannelList(modules=MODULES), "(@1V(1))", -171),
+        (ChannelList(modules=MODULES), "(@1(1)2)", -171),
+        (ChannelList(modules=MODULES), "(@2(1))", -222),
+        (ChannelList(modules=MODULES), "(@1(11))", -222),
+        (ChannelList(modules=MODULES), "(@RELAYS(1))", -292),
+        (ChannelList(modules=MODULES), "(@30(0:5999),30(0:5999))", -223),
         (SWITCH, "(@" + ",".join(["1:10"] * 1001) + ")", -223),
         (ChannelList(range(10**9)), "(@0:999999999)", -223),
     ],
@@ -157,7 +157,7 @@ def test_paths_with_two_dimensions():
 
 def test_names_of_modules():
     answers, errors, calls = run(
-        MODULES,
+        ChannelList(modules=MODULES),
         "ROUT:MOD:DEF Relays,1;DEF MATRIX,20;CAT?",
         "ROUT:MOD? MATRIX;PATH ALL,(@RELAYS(1:2),MATRIX(2!8));PATH? ALL",
         "ROUT:MOD:DEL RELAYS;CAT?",
@@ -186,7 +186,7 @@ def test_names_of_modules():
         ("ROUT:PATH A,(@A)", -292),
         ("ROUT:PATH? A", -292),
         ("ROUT:PATH:DEL A", -292),
-        ("ROUT:MOD A,1", -222),
+        ("ROUT:MOD A,2", -222),
         ("ROUT:MOD? A", -292),
         ("ROUT:PATH A,(@" + ",".join(["1:8"] * 1000) + ");:ROUT:CLOS (@A,A)", -223),
         (";".join(f":ROUT:PATH A{number},(@1)" for number in range(101)), -291),
@@ -196,3 +196,11 @@ def test_wrong_paths(message, error):
     _, errors, calls = run(ChannelList(range(1, 9)), message)
     assert errors == [error]
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "message", ["ROUT:MOD A,1;PATH A,(@1(1))", "ROUT:PATH A,(@1(1));MOD A,1;:ROUT:CLOS (@A)"]
+)
+def test_name_for_a_module_and_a_path(message):
+    _, errors, _ = run(ChannelList(modules=MODULES), message)
+    assert errors == [-293]
