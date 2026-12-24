@@ -21,6 +21,7 @@ from lxi_host.certificate_store import SECURITY_FUNCTION, CertificateStore
 from lxi_host.configuration import (
     HTTP,
     HTTPS,
+    VXI11,
     ClientAuthentication,
     ClientCredential,
     CommonConfiguration,
@@ -33,12 +34,14 @@ from lxi_host.configuration import (
     IPv6Address,
     IPv6Addresses,
     Network,
+    SCPIRaw,
 )
 from lxi_host.configuration import Service as WebService
 from lxi_host.discovery import Announcement, Service, identity_entries
 from lxi_host.hislip import HislipServer, ScramKeys
 from lxi_host.identification import ExtendedFunction, Identification, NetworkInterface
-from lxi_host.scpi import Identity, Instrument
+from lxi_host.scpi import Identity, Instrument, TcpServer
+from lxi_host.vxi11 import Vxi11Server
 from lxi_host.web import IPv6Settings, NetworkSettings, WebApp
 from lxi_host.web.server import WebServer
 
@@ -57,11 +60,19 @@ def identify(
             hostname=hostname,
             ip_addresses=[address],
             mac_address="02-00-00-00-00-01",
-            address_strings=[f"TCPIP::{address}::hislip0::INSTR"],
+            address_strings=[
+                f"TCPIP::{address}::hislip0::INSTR",
+                f"TCPIP::{address}::inst0::INSTR",
+                f"TCPIP::{address}::5025::SOCKET",
+            ],
             ip_type="IPv4",
         )
     ]
-    functions = [ExtendedFunction("LXI HiSLIP", "1.4"), SECURITY_FUNCTION]
+    functions = [
+        ExtendedFunction("LXI HiSLIP", "1.4"),
+        ExtendedFunction("LXI VXI-11 Discovery and Identification", "1.1"),
+        SECURITY_FUNCTION,
+    ]
     if ipv6_addresses:
         interfaces.append(
             NetworkInterface(
@@ -129,6 +140,8 @@ class Settings:
             http=[HTTP(services=services)],
             https=[HTTPS(services=services)],
             hislip=HiSLIP(),
+            scpi_raw=[SCPIRaw()],
+            vxi11=VXI11(),
         )
         users = ClientAuthentication(credentials=[ClientCredential(USER)])
         self._common = CommonConfiguration(
@@ -183,6 +196,8 @@ async def main() -> None:
         Service("_http._tcp", 80),
         Service("_lxi._tcp", 80, entries),
         Service("_hislip._tcp", 4880, entries),
+        Service("_scpi-raw._tcp", 5025, entries),
+        Service("_vxi-11._tcp", 111, entries),
     ]
     announcement = Announcement(
         "Example Maker Model 1 - 42",
@@ -211,14 +226,16 @@ async def main() -> None:
         web_servers = [
             WebServer(app, store.active_file, store.active_file, host=host) for host in hosts
         ]
+        instrument = Instrument(IDENTITY)
         hislip_server = HislipServer(
-            {"hislip0": Instrument(IDENTITY)},
+            {"hislip0": instrument},
             certificate=store.active_file,
             key=store.active_file,
             check_password=check_password,
             find_scram_keys=find_scram_keys,
         )
-        await hislip_server.start()
+        for server in (hislip_server, TcpServer(instrument), Vxi11Server({"inst0": instrument})):
+            await server.start()
         for web_server in web_servers:
             await web_server.start()
         await asyncio.Event().wait()
