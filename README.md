@@ -10,15 +10,18 @@
 The instrument side of LXI as a Python module that uses asyncio. A program that controls some
 hardware uses it to appear on the network as an LXI device.
 
-The library does not depend on a particular instrument. It is at an early stage, and nothing here
-has been tested for LXI conformance.
+The library does not depend on a particular instrument. CI checks an example device with an
+[LXI validator](https://github.com/Quantum-Electronic-Devices/lxi-validator). This does not replace the
+conformance test of the LXI Consortium, which has not been done yet. The wired trigger bus and the
+synchronization with another clock have not been tried with real hardware.
 
 <!-- START doctoc generated TOC please keep comment here to allow auto update -->
 <!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
 
 ## Contents
 
-- [Planned parts](#planned-parts)
+- [Installation](#installation)
+- [Features](#features)
 - [Web pages](#web-pages)
 - [Clock synchronization](#clock-synchronization)
 - [SCPI commands](#scpi-commands)
@@ -31,7 +34,16 @@ has been tested for LXI conformance.
 
 <!-- END doctoc -->
 
-## Planned parts
+## Installation
+
+Python 3.13 or newer:
+
+    python -m pip install "lxi-host[web,certificates]"
+
+The extras are optional. `web` is for the HTTPS server, `certificates` creates certificates, and
+`http2` adds HTTP/2.
+
+## Features
 
 - SCPI commands that call Python coroutines
 - SCPI over a raw TCP socket (port 5025), also with TLS
@@ -62,6 +74,11 @@ app = WebApp(identify, logo=Path("lxi-logo.png"))
 `app` is an ASGI application with the LXI welcome page at `/lxi` and the identification document at
 `/lxi/identification`. An ASGI server can run it alone or next to other pages, for example those of
 Django.
+
+LXI requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
+is not part of this library.
+
+### HTTPS
 
 LXI requires HTTPS on port 443. `WebServer` provides it inside the program, with
 [uvicorn](https://uvicorn.dev/). It needs the extra `web` of this package, and a certificate with its
@@ -112,6 +129,8 @@ HTTP/2 is available with `http2=True` and the extra `http2`. It is off by defaul
 
 Linux only lets programs with the right to do so listen on ports below 1024.
 
+### Indicator and settings
+
 LXI requires an indicator that shows which device belongs to the page, for example a light.
 `WebApp(identify, set_indicator=blink)` adds a button for it, and calls `await blink(True)` or
 `await blink(False)`. If something else can turn the indicator on or off too, for example a SCPI
@@ -121,6 +140,9 @@ A page for the network settings is required too. The library provides the page a
 the program reads and changes the settings of the system:
 
 ```python
+from lxi_host.web import NetworkSettings
+
+
 class Network:
     async def read(self):
         return NetworkSettings("device", "Maker Model 1", is_automatic=True)
@@ -140,6 +162,9 @@ A device with LXI events, a trigger bus or IEEE 1588 also needs a page for these
 the same way, is at `/sync`, and has the same password:
 
 ```python
+from lxi_host.web import SyncSettings
+
+
 class Synchronization:
     async def read(self):
         return SyncSettings(lxi_domain=events.domain)
@@ -151,26 +176,7 @@ class Synchronization:
 app = WebApp(identify, sync=Synchronization(), check_password=check_password)
 ```
 
-## Clock synchronization
-
-The library doesn't implement IEEE 1588 (PTP) itself. On Linux, it uses the clock that `ptp4l` of
-[linuxptp](https://linuxptp.sourceforge.net) synchronizes:
-
-```python
-from lxi_host.linuxptp import PtpService, read_time
-
-service = PtpService(domain=0)
-app = WebApp(
-    identify,
-    sync=Synchronization(),
-    read_clock=service.read_status,
-    check_password=check_password,
-)
-```
-
-The pages then show the state of the clock. `read_time` is the `clock` for the events and their log. `ptp4l`, or
-`phc2sys` for network cards with a clock of their own, must be set up to control the clock of the system.
-With another implementation of PTP, `read_clock` is a coroutine function that returns a `ClockStatus`.
+### LXI API
 
 Other programs can read and change the settings with the LXI API, if the program provides them with
 the methods of `lxi_host.web.DeviceSettings`:
@@ -187,7 +193,7 @@ A device can have settings that LXI does not define. They are elements with a na
 manufacturer, in the `extensions` of the interface:
 
 ```python
-from lxi_host.configuration import Extension
+from lxi_host.configuration import Extension, Interface
 
 trigger = Extension("{urn:maker}Trigger", {"port": "5000", "unsecureEnabled": "true"})
 interface = Interface(extensions=[trigger])
@@ -218,6 +224,9 @@ device supports LXI Security.
 If the device needs a while for new settings, or a restart, `get_pending` tells the clients about it:
 
 ```python
+from lxi_host.web import Pending
+
+
 async def get_pending():
     if system.needs_restart:
         return Pending("Restart the device to use the new settings")
@@ -229,8 +238,27 @@ async def get_pending():
 app = WebApp(identify, settings=Settings(), get_pending=get_pending)
 ```
 
-LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
-is not part of this library.
+## Clock synchronization
+
+The library doesn't implement IEEE 1588 (PTP) itself. On Linux, it uses the clock that `ptp4l` of
+[linuxptp](https://linuxptp.sourceforge.net) synchronizes:
+
+```python
+from lxi_host.linuxptp import PtpService, read_time
+
+service = PtpService(domain=0)
+app = WebApp(
+    identify,
+    sync=Synchronization(),
+    read_clock=service.read_status,
+    check_password=check_password,
+)
+```
+
+The pages then show the state of the clock. `read_time` is the `clock` for the events and their log.
+`ptp4l`, or `phc2sys` for network cards with a clock of their own, must be set up to control the clock
+of the system. With another implementation of PTP, `read_clock` is a coroutine function that returns a
+`ClockStatus`.
 
 ## SCPI commands
 
@@ -262,8 +290,8 @@ Each client has its own `Session`, and with it its own error queue and status re
 different clients run at the same time.
 
 The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
-`SYSTem:ERRor?`, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST` and `*TST?`. What they
-do depends on the instrument, so the program has to add them.
+`SYSTem:ERRor?`, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
+and `*TST?`. What they do depends on the instrument, so the program has to add them.
 
 The program sets what clients see in `STATus:OPERation` and `STATus:QUEStionable`:
 
@@ -273,7 +301,8 @@ from lxi_host.scpi import Questionable
 instrument.questionable.set(Questionable.TEMPERATURE, sensor.is_too_hot)
 ```
 
-HiSLIP and VXI-11 clients that have enabled it with `*SRE` get a service request (SRQ) when their status changes.
+HiSLIP and VXI-11 clients that have enabled it with `*SRE` get a service request (SRQ) when their
+status changes.
 
 `TcpServer` makes the instrument reachable over the network:
 
@@ -397,8 +426,9 @@ async def measure_voltage_with_time(context):
 ```
 
 The answer is the value, a comma and the time in seconds. `clock()` returns the time of IEEE 1588 in
-nanoseconds. If the hardware knows the time itself, return `Timestamped(value, time)` instead. `TimeSeries` is for
-values at regular intervals. LXI requires that the documentation of the device says how exact the times are.
+nanoseconds. If the hardware knows the time itself, return `Timestamped(value, time)` instead.
+`TimeSeries` is for values at regular intervals. LXI requires that the documentation of the device says
+how exact the times are.
 
 ## Discovery
 
@@ -430,7 +460,10 @@ async def save_names(service_name, hostname):
 
 entries = identity_entries("Maker", "Model 1", "42", "1.0")
 services = [Service("_lxi._tcp", 443, entries), Service("_http._tcp", 443)]
-announcement = Announcement(*load_names(), ["192.168.1.2"], services, save_names=save_names)
+service_name, hostname = load_names()
+announcement = Announcement(
+    service_name, hostname, ["192.168.1.2"], services, save_names=save_names
+)
 await announcement.start()
 ...
 await announcement.close()
@@ -459,9 +492,9 @@ await events.start()
 await events.close()
 ```
 
-The receiver listens on port 5044, over UDP multicast and TCP. An event can have a time in the future. With a `clock`,
-the function is called at this time, otherwise at once. The `clock` and the `log` are the ones of the next
-chapter, and both are optional.
+The receiver listens on port 5044, over UDP multicast and TCP. An event can have a time in the future.
+With a `clock`, the function is called at this time, otherwise at once. The `clock` and the `log` are
+the ones of the [event log](#event-log), and both are optional.
 
 `EventSender` tells other devices about events:
 
@@ -477,9 +510,9 @@ sender.send("OperationComplete", True)
 await sender.close()
 ```
 
-Here, all devices get the event as `LAN1` over UDP multicast, and the device 192.168.1.2 gets it over TCP with
-its own name. If the device also has a receiver, use `EventReceiver(sender=sender)`, so that it ignores its
-own events. LXI requires that users can set the domain and the outputs.
+Here, all devices get the event as `LAN1` over UDP multicast, and the device 192.168.1.2 gets it over
+TCP with its own name. If the device also has a receiver, use `EventReceiver(sender=sender)`, so that it
+ignores its own events. LXI requires that users can set the domain and the outputs.
 
 ### Trigger bus
 
@@ -506,15 +539,15 @@ bus.send(1, True)
 ```
 
 When the hardware notices a change of a channel, the program calls `bus.receive(0, True)`. With
-`EventSender(trigger_bus=bus)`, outputs such as `/LXI1` send events to the bus. Exact signals have to be connected
-in the hardware, because Python can be late by some milliseconds.
+`EventSender(trigger_bus=bus)`, outputs such as `/LXI1` send events to the bus. Exact signals have to be
+connected in the hardware, because Python can be late by some milliseconds.
 
 ### Identification
 
 LXI requires that the identification document lists what the device has, for example with
 `ExtendedFunction("LXI Event Messaging", "1.0")`. The other names are `LXI Event Log`,
-`LXI Wired Trigger Bus`, `LXI Clock Synchronization` and `LXI Timestamped Data`, all with the version 1.0. A
-device with events also needs `Identification(lxi_domain=events.domain)`.
+`LXI Wired Trigger Bus`, `LXI Clock Synchronization` and `LXI Timestamped Data`, all with the version
+1.0. A device with events also needs `Identification(lxi_domain=events.domain)`.
 
 ### Security
 
@@ -544,7 +577,7 @@ use them too.
 
 ## Development
 
-Python 3.13 or newer on Linux or Windows.
+CI tests Linux and Windows.
 
     python -m pip install --require-hashes --only-binary :all: -r requirements-dev.txt
     python -m pip install --no-deps --no-build-isolation -e .
@@ -554,9 +587,8 @@ Python 3.13 or newer on Linux or Windows.
 `pre-commit install` checks the style and the types before each commit. `pre-commit run --all-files`
 does the same for all files, and so does CI.
 
-CI also runs the [LXI validator](https://github.com/Quantum-Electronic-Devices/lxi-validator) against
-the example device in `tests/conformance`. `known-faults.txt` there lists what the library does not do
-yet.
+CI also runs the LXI validator against the example device in `tests/conformance`. `known-faults.txt`
+there lists what this device does not do yet.
 
 `requirements-dev.txt` pins every library, with hashes, for development and CI. A program that uses
 this package should pin its libraries in the same way. After a change of the dependencies in
