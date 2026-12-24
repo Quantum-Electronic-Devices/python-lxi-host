@@ -3,6 +3,7 @@
 import ipaddress
 import re
 from collections.abc import Mapping, Sequence
+from copy import replace
 from dataclasses import dataclass
 from html import escape
 from typing import Protocol
@@ -34,6 +35,8 @@ class IPv6Settings:
     has_privacy: bool | None = None
     """True for temporary addresses that don't show the MAC address (RFC 8981), which LXI wants as
     the default. None if the device can't change this, but LXI requires this setting."""
+    is_enabled: bool | None = None
+    """None if IPv6 can't be turned off, but LXI requires this setting."""
 
 
 @dataclass(frozen=True)
@@ -57,6 +60,8 @@ class NetworkSettings:
     """None if the device has no HiSLIP. Otherwise LXI wants the page to show the port."""
     ipv6: IPv6Settings | None = None
     """None if the device has no IPv6."""
+    is_ipv4_enabled: bool | None = None
+    """None if IPv4 can't be turned off. LXI requires this setting for devices with IPv6."""
 
 
 class NetworkConfiguration(Protocol):
@@ -100,25 +105,43 @@ def parse_settings(
         is_mdns_enabled=None if current.is_mdns_enabled is None else "mdns" in fields,
         hislip_port=hislip_port,
         ipv6=ipv6,
+        is_ipv4_enabled=None if current.is_ipv4_enabled is None else True,
     )
+    mode = fields.get("mode")
+    if mode == "disabled" and current.is_ipv4_enabled is not None:
+        settings = replace(
+            settings,
+            is_ipv4_enabled=False,
+            is_automatic=current.is_automatic,
+            ip_address=current.ip_address,
+            subnet_mask=current.subnet_mask,
+            gateway=current.gateway,
+        )
     mistakes = []
     if settings.hostname and not _HOSTNAME.fullmatch(settings.hostname):
         mistakes.append("The hostname can have up to 63 letters, digits and hyphens.")
     if len(settings.description.encode()) > _MAX_DESCRIPTION_BYTES:
         mistakes.append(f"The description is longer than {_MAX_DESCRIPTION_BYTES} bytes.")
-    if fields.get("mode") not in ("automatic", "manual"):
+    if settings.is_ipv4_enabled is False:
+        if ipv6 is None or ipv6.is_enabled is False:
+            mistakes.append("IPv4 and IPv6 can't both be disabled.")
+    elif mode not in ("automatic", "manual"):
         mistakes.append("The TCP/IP configuration mode is missing.")
     if not all(map(_is_address, settings.dns_servers)):
         mistakes.append("The DNS servers must be IP addresses.")
     if not is_port:
         mistakes.append(f"The HiSLIP port must be a number from 1 to {_MAX_PORT}.")
     # In the automatic mode, these values are not used, but they are kept if they are valid
-    if not settings.is_automatic or settings.ip_address or settings.subnet_mask:
+    if settings.is_ipv4_enabled is not False and (
+        not settings.is_automatic or settings.ip_address or settings.subnet_mask
+    ):
         mistakes += _check_addresses(settings)
     return settings, mistakes + ipv6_mistakes
 
 
 def _parse_ipv6(fields: Mapping[str, str], current: IPv6Settings) -> tuple[IPv6Settings, list[str]]:
+    if fields.get("ipv6_mode") == "disabled" and current.is_enabled is not None:
+        return replace(current, is_enabled=False), []
     text = fields.get("ipv6_prefix_length", "")
     is_length = _PREFIX_LENGTH.fullmatch(text) is not None and int(text) <= _MAX_PREFIX_LENGTH
     settings = IPv6Settings(
@@ -127,6 +150,7 @@ def _parse_ipv6(fields: Mapping[str, str], current: IPv6Settings) -> tuple[IPv6S
         prefix_length=int(text) if is_length else current.prefix_length,
         gateway=fields.get("ipv6_gateway", ""),
         has_privacy=None if current.has_privacy is None else "ipv6_privacy" in fields,
+        is_enabled=None if current.is_enabled is None else True,
     )
     mistakes = []
     if fields.get("ipv6_mode") not in ("automatic", "manual"):
@@ -196,6 +220,9 @@ def _check_ipv6_addresses(settings: IPv6Settings) -> list[str]:
 
 def network_form(settings: NetworkSettings, mistakes: Sequence[str], *, is_saved: bool) -> str:
     """The content of the page."""
+    if settings.is_ipv4_enabled is False:
+        # LXI wants the page to show no address then
+        settings = replace(settings, ip_address="", subnet_mask="", gateway="")
     message = ""
     if is_saved:
         message = '<p role="status">The settings are saved.</p>\n'
@@ -212,10 +239,17 @@ def network_form(settings: NetworkSettings, mistakes: Sequence[str], *, is_saved
         hislip = _input("hislip_port", "HiSLIP Port", str(settings.hislip_port), "Usually 4880")
         hislip += "\n"
     ipv6 = "" if settings.ipv6 is None else _ipv6_fields(settings.ipv6)
+    modes = _modes(
+        "mode",
+        "TCP/IP Configuration Mode",
+        _AUTOMATIC,
+        is_automatic=settings.is_automatic,
+        is_enabled=settings.is_ipv4_enabled,
+    )
     return f"""{message}<form method="post" action="{NETWORK_PATH}">
 {_input("hostname", "Hostname", settings.hostname, "Empty for the default of the factory")}
 {_input("description", "Description", settings.description, "Empty for the default of the factory")}
-{_modes("mode", "TCP/IP Configuration Mode", _AUTOMATIC, settings.is_automatic)}
+{modes}
 {_input("ip_address", "Static IP Address", settings.ip_address, "For the manual mode")}
 {_input("subnet_mask", "Subnet Mask", settings.subnet_mask, "Such as 255.255.255.0")}
 {_input("gateway", "Default Gateway", settings.gateway, "Empty if there is none")}
@@ -227,13 +261,21 @@ def network_form(settings: NetworkSettings, mistakes: Sequence[str], *, is_saved
 
 
 def _ipv6_fields(settings: IPv6Settings) -> str:
+    if settings.is_enabled is False:
+        settings = replace(settings, ip_address="", gateway="")
     privacy = ""
     if settings.has_privacy is not None:
         privacy = _checkbox(
             "ipv6_privacy", "Use temporary IPv6 addresses (privacy setting)", settings.has_privacy
         )
     length = str(settings.prefix_length)
-    modes = _modes("ipv6_mode", "IPv6 Configuration Mode", _AUTOMATIC_IPV6, settings.is_automatic)
+    modes = _modes(
+        "ipv6_mode",
+        "IPv6 Configuration Mode",
+        _AUTOMATIC_IPV6,
+        is_automatic=settings.is_automatic,
+        is_enabled=settings.is_enabled,
+    )
     return f"""{modes}
 {_input("ipv6_address", "Static IPv6 Address", settings.ip_address, "For the manual mode")}
 {_input("ipv6_prefix_length", "Prefix Length", length, "Usually 64")}
@@ -241,11 +283,19 @@ def _ipv6_fields(settings: IPv6Settings) -> str:
 {privacy}"""
 
 
-def _modes(name: str, legend: str, automatic_label: str, is_automatic: bool) -> str:
+def _modes(
+    name: str, legend: str, automatic_label: str, *, is_automatic: bool, is_enabled: bool | None
+) -> str:
+    choices = {"automatic": automatic_label, "manual": "Manual"}
+    if is_enabled is not None:
+        choices["disabled"] = "Disabled"
+    current = "automatic" if is_automatic else "manual"
+    if is_enabled is False:
+        current = "disabled"
     modes = "".join(
         f'<label><input type="radio" name="{name}" value="{value}"'
-        f"{' checked' if is_automatic == (value == 'automatic') else ''}> {label}</label>"
-        for value, label in (("automatic", automatic_label), ("manual", "Manual"))
+        f"{' checked' if value == current else ''}> {label}</label>"
+        for value, label in choices.items()
     )
     return f"<fieldset><legend>{legend}</legend>{modes}</fieldset>"
 
