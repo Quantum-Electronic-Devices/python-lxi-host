@@ -11,6 +11,7 @@ from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat, Numbers
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
 from .status import Conditions, Status, add_status_commands
+from .steps import add_step_commands
 from .system import add_system_commands
 
 _MAX_IDENTITY_LENGTH = 72
@@ -88,6 +89,11 @@ class Command:
         self._required = optional.count(False)
         if any(isinstance(parameter, Numbers) for parameter in parameters[:-1]):
             raise ValueError(f"{pattern}: Numbers must be the last parameter")
+        steps = [parameter.step for parameter in parameters if isinstance(parameter, Number)]
+        if any(steps) and (len(parameters) > 1 or self.is_query):
+            raise ValueError(f"{pattern}: only a command with one parameter can have steps")
+        self.step = steps[0] if steps else None
+        """What UP and DOWN do, or None if clients can't write them."""
 
         end = "?" if self.is_query else ""
         if _COMMON_PATTERN.fullmatch(pattern):
@@ -181,6 +187,9 @@ class Instrument:
                 if shared := command.spellings & other.spellings:
                     raise ValueError(f"{pattern} and {other.pattern} share {min(shared)}")
             self._commands.append(command)
+            for parameter in parameters:
+                if isinstance(parameter, Number) and parameter.step:
+                    add_step_commands(self, pattern, parameter.step, parameter.unit)
             return handler
 
         return register

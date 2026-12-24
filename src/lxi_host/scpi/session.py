@@ -6,7 +6,7 @@ from typing import Any
 from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat
 from .instrument import Command, Context, Instrument
-from .parameters import ArbitraryText, format_value
+from .parameters import ArbitraryText, Number, format_value
 from .parser import Unit, parse
 from .status import Status
 
@@ -72,8 +72,14 @@ class Session:
         command, suffixes = self.instrument.find(unit.header)
         if command.is_query and unit.parameters and not command.parameters:
             return format_value(self.instrument.find_limits(unit.header, unit.parameters))
-        values = command.parse(unit.parameters, self.format)
         context = Context(self.instrument, self.user, self.status, suffixes, self.format)
+        parameters = unit.parameters
+        direction = parameters[0].upper() if len(parameters) == 1 else ""
+        if command.step and direction in ("UP", "DOWN"):
+            query, _ = self.instrument.find(unit.header + "?")
+            value = Number().parse(str(await _call(query, context, [])))
+            parameters = [format_value(command.step.move(value, direction == "UP"))]
+        values = command.parse(parameters, self.format)
         if command.pattern == "*RST":
             self.status.pending.drop_request()
             self.format.reset()
