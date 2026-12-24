@@ -6,6 +6,8 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import Any, Protocol
 
+from ..clock import format_time
+from ..timestamps import TimeSeries, Timestamped
 from .errors import ScpiError
 from .parser import MAX_MNEMONIC_LENGTH
 
@@ -203,6 +205,11 @@ def format_value(value: Any) -> str:
         if exponent and "." not in mantissa:
             mantissa += ".0"
         return "E".join([mantissa, *exponent])
+    if isinstance(value, Timestamped):
+        return format_value((value.value, format_time(value.time)))
+    if isinstance(value, TimeSeries):
+        times = format_time(value.time), format_time(value.interval)
+        return format_value((*times, *value.values))
     if isinstance(value, (list, tuple)):
         return ",".join(format_value(item) for item in value)
     raise TypeError(f"A query can't return {type(value).__name__}")
