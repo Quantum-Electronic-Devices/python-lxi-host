@@ -333,10 +333,11 @@ Python 3.13 or newer on Linux or Windows.
 
     python -m pip install --require-hashes --only-binary :all: -r requirements-dev.txt
     python -m pip install --no-deps --no-build-isolation -e .
-    ruff check
-    ruff format --check
-    mypy
+    pre-commit install
     pytest --cov
+
+`pre-commit install` checks the style and the types before each commit. `pre-commit run --all-files`
+does the same for all files, and so does CI.
 
 CI also runs the [LXI validator](https://github.com/Quantum-Electronic-Devices/lxi-validator) against
 the example device in `tests/conformance`. `known-faults.txt` there lists what the library does not do

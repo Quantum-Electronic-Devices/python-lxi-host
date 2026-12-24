@@ -1,0 +1,52 @@
+# See https://pre-commit.com for more information
+# See https://pre-commit.com/hooks.html for more hooks
+repos:
+  - repo: https://github.com/pre-commit/pre-commit-hooks
+    rev: 3e8a8703264a2f4a69428a0aa4dcb512790b2c8c # frozen: v6.0.0
+    hooks:
+      - id: check-executables-have-shebangs
+      - id: check-shebang-scripts-are-executable
+        # Check for invalid files
+      - id: check-toml
+      - id: check-yaml
+        # The LXI Consortium allows copies of its schemas only if they are unaltered
+      - id: end-of-file-fixer
+        exclude: '\.xsd$'
+      - id: mixed-line-ending
+        args: [--fix=lf]
+        exclude: '\.xsd$'
+      - id: trailing-whitespace
+        args: [--markdown-linebreak-ext=md]
+        exclude: '\.xsd$'
+  - repo: https://github.com/asottile/blacken-docs
+    rev: a4325452c78e8296e792485f8d447ead5d9f8f09 # frozen: 1.21.0
+    hooks:
+      - id: blacken-docs
+        args: [--line-length=100]
+  - repo: https://github.com/rhysd/actionlint
+    rev: 914e7df21a07ef503a81201c76d2b11c789d3fca # frozen: v1.7.12
+    hooks:
+      # Checks the GitHub workflows, including their shell scripts if shellcheck is installed
+      - id: actionlint
+  - repo: local
+    hooks:
+      # Use the versions from requirements-dev.txt
+      - id: ruff-check
+        name: ruff check
+        entry: ruff check --fix --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format --force-exclude
+        language: system
+        types_or: [python, pyi]
+        require_serial: true
+      - id: mypy
+        name: mypy
+        entry: mypy
+        language: system
+        # It checks all files from pyproject.toml, because a change can cause errors in others
+        types: [python]
+        pass_filenames: false
