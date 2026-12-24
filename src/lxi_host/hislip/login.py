@@ -1,9 +1,12 @@
 """The login mechanisms of HiSLIP (IVI-6.5). They come from SASL (RFC 4422)."""
 
 import logging
+import ssl
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Protocol
+
+from ..client_certificates import ClientCertificates
 
 type PasswordCheck = Callable[[str, str], Awaitable[bool]]
 """Called with the user name and the password. Returns True if the user may log in."""
@@ -75,4 +78,21 @@ class Plain:
         if not is_correct:
             log_refusal(user)
             raise LoginError("Wrong user name or password")
+        return Success(user)
+
+
+class External:
+    """The client has proven who it is with its certificate (RFC 4422, appendix A)."""
+
+    def __init__(self, certificates: ClientCertificates, connection: ssl.SSLObject) -> None:
+        self._certificates = certificates
+        self._connection = connection
+
+    async def answer(self, data: bytes) -> Success:
+        identity = data.decode()
+        user = await self._certificates.identify(self._connection)
+        if user is None:
+            raise LoginError("The certificate may not log in")
+        if identity not in ("", user):
+            raise LoginError("Users can't act for someone else")
         return Success(user)

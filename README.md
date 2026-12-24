@@ -173,8 +173,8 @@ await server.start()
 await server.close()
 ```
 
-A message ends with a newline. A raw TCP connection has no login, so `context.user` is `None`. A
-program can run several servers, each with its own instrument and port.
+A message ends with a newline. Without a login, `context.user` is `None`. A program can run several
+servers, each with its own instrument and port.
 
 With a certificate, the server only accepts encrypted connections (TLS):
 
@@ -227,6 +227,24 @@ async def find_scram_keys(user):
 
 `HislipServer` takes this function as `find_scram_keys`, together with `check_password` or alone.
 `ScramKeys.from_salted_password()` uses hashes that exist already, such as those of Django.
+
+Clients can also log in with a certificate of their own, which works with `TcpServer` too:
+
+```python
+from lxi_host.client_certificates import ClientCertificates
+
+server = TcpServer(
+    instrument,
+    port=5026,
+    certificate=Path("device.crt"),
+    key=Path("device.key"),
+    client_certificates=ClientCertificates(Path("trusted.crt")),
+)
+```
+
+`trusted.crt` has the authorities that sign the certificates of the clients, or single certificates.
+The common name in the certificate is the user name. A function given as `find_user` can decide
+differently.
 
 `context.user` is then the name of the user, or `None` for all others. `require_login=True` keeps out
 those others, and `require_encryption=True` only those without encryption.
