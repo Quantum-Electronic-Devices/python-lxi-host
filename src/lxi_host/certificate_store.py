@@ -33,6 +33,7 @@ from .certificate_documents import (
 )
 from .certificates import NEVER, write_private_file
 from .configuration import DocumentError
+from .identification import ExtendedFunction
 
 type _Hash = hashes.SHA256 | hashes.SHA384
 
@@ -49,6 +50,11 @@ _ALGORITHMS: dict[str, tuple[type[ec.EllipticCurve], _Hash]] = {
     "1.2.840.10045.4.3.3": (ec.SECP384R1, hashes.SHA384()),
 }
 _DEFAULT_ALGORITHM = "1.2.840.10045.4.3.2"
+SECURITY_FUNCTION = ExtendedFunction(
+    "LXI Security", "1.1", [("CryptoSuites", ",".join(_ALGORITHMS))]
+)
+"""What the identification document says about LXI Security. The suites are the signature algorithms
+that clients can choose for a new certificate."""
 
 
 @dataclass(frozen=True)

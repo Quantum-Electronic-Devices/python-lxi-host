@@ -134,6 +134,9 @@ app = WebApp(identify, settings=Settings(), certificates=store)
 server = WebServer(app, certificate=store.active_file, key=store.active_file)
 ```
 
+Add `SECURITY_FUNCTION` from the same module to the `extended_functions` of the identification if the
+device supports LXI Security.
+
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
 is not part of this library.
 
