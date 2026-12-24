@@ -76,9 +76,8 @@ class ChannelList:
             _add_name(self._paths, path, ",".join(map(self._format, channels)), self._module_names)
 
         @instrument.command("ROUTe:PATH[:DEFine]?", _Name())
-        async def read(context: Context, path: str) -> str:
-            block = f"(@{_find(self._paths, path)})"
-            return f"#{len(str(len(block)))}{len(block)}{block}"
+        async def read(context: Context, path: str) -> bytes:
+            return f"(@{_find(self._paths, path)})".encode()
 
     def add_module_commands(self, instrument: Instrument) -> None:
         """Add the ROUTe:MODule commands, with which clients give names to modules.

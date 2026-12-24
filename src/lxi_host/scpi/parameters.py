@@ -231,6 +231,23 @@ class Text:
         return text[1:-1].replace(quote * 2, quote)
 
 
+@dataclass(frozen=True)
+class Block:
+    """Binary data such as #15Hello. The value is of the type bytes."""
+
+    optional: bool = False
+
+    def parse(self, text: str) -> bytes:
+        if not re.match("#[0-9]", text):
+            raise ScpiError(-104, text)
+        digits = int(text[1])
+        length, data = text[2 : 2 + digits], text[2 + digits :]
+        # The length can be left out, with 0 as the number of its digits
+        if digits and length != str(len(data)).zfill(digits):
+            raise ScpiError(-161, text)
+        return data.encode("latin-1", "replace")
+
+
 class ArbitraryText(str):
     """An answer that can contain any ASCII character except a newline.
 
@@ -239,11 +256,18 @@ class ArbitraryText(str):
 
 
 def format_value(value: Any) -> str:
-    """Format what a query returned. A str is sent as it is, so quote it first if necessary."""
+    """Format what a query returned. A str is sent as it is, so quote it first if necessary.
+
+    Each character of the result stands for one byte.
+    """
     if isinstance(value, Word):
         return value.short
     if isinstance(value, str):
-        return value
+        # Only a block can contain other characters
+        return value.encode("ascii", "replace").decode("ascii")
+    if isinstance(value, (bytes, bytearray)):
+        length = str(len(value))
+        return f"#{len(length)}{length}{value.decode('latin-1')}"
     if isinstance(value, bool):
         return str(int(value))
     if isinstance(value, int):

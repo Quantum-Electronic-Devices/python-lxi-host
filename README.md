@@ -334,6 +334,9 @@ async def sweep(context):
     await hardware.sweep()
 ```
 
+Binary data is a `Block` as a parameter, and `bytes` as an answer. Clients send it as `#15Hello`, where 5
+is the length and 1 the number of digits in it.
+
 The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
 the `SYSTem:ERRor` commands, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
 and `*TST?`. What they do depends on the instrument, so the program has to add them.
