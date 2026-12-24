@@ -18,6 +18,8 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
+# For lxi_host.certificates
+certificates = ["cryptography>=42"]
 # For lxi_host.web.server
 web = ["uvicorn>=0.58"]
 # For its option http2
