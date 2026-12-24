@@ -71,7 +71,11 @@ class DeviceSettings(Protocol):
         ...
 
     async def apply_device_specific(self, configuration: DeviceSpecificConfiguration) -> None:
-        """Use new addresses. They have the right format."""
+        """Use new addresses. They have the right format.
+
+        The link-local and global addresses of IPv6 are missing, because clients can't choose them.
+        So a program must not return this configuration from read_device_specific.
+        """
         ...
 
 
