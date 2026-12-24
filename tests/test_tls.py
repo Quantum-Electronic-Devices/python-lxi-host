@@ -1,6 +1,7 @@
 import asyncio
 import ssl
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 import pytest
 import trustme
@@ -13,7 +14,9 @@ from lxi_host._tls import create_ssl_context
 
 
 @pytest.mark.parametrize("has_setting", [True, False])
-def test_ciphers(files, monkeypatch, has_setting):
+def test_ciphers(
+    files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, has_setting: bool
+) -> None:
     """Only what NIST SP 800-52 and BSI TR-02102-2 list, as far as Python can restrict it."""
     calls = []
     if has_setting:
@@ -42,7 +45,9 @@ def test_ciphers(files, monkeypatch, has_setting):
         ("TLSv1_2", "ECDHE+AES256+SHA384:!AESGCM", False),
     ],
 )
-def test_handshake(authority, files, version, ciphers, is_accepted):
+def test_handshake(
+    authority: trustme.CA, files: tuple[Path, Path], version: str, ciphers: str, is_accepted: bool
+) -> None:
     client = ssl.create_default_context()
     authority.configure_trust(client)
     client.maximum_version = ssl.TLSVersion[version]
@@ -52,7 +57,9 @@ def test_handshake(authority, files, version, ciphers, is_accepted):
 
 @pytest.mark.parametrize("version", ["TLSv1_2", "TLSv1_3"])
 @pytest.mark.parametrize(("curve", "is_accepted"), [("prime256v1", True), ("X25519", False)])
-def test_key_exchange(authority, files, version, curve, is_accepted):
+def test_key_exchange(
+    authority: trustme.CA, files: tuple[Path, Path], version: str, curve: str, is_accepted: bool
+) -> None:
     """BSI TR-02102-2 does not list X25519."""
     client = ssl.create_default_context()
     authority.configure_trust(client)
@@ -61,16 +68,16 @@ def test_key_exchange(authority, files, version, curve, is_accepted):
     check_connection(files, client, is_accepted)
 
 
-def test_renegotiation(files):
+def test_renegotiation(files: tuple[Path, Path]) -> None:
     assert create_ssl_context(*files).options & ssl.OP_NO_RENEGOTIATION
 
 
 @pytest.fixture(scope="module")
-def rsa_authority():
+def rsa_authority() -> trustme.CA:
     return trustme.CA(key_type=trustme.KeyType.RSA)
 
 
-def sign_with_pss():
+def sign_with_pss() -> bytes:
     """trustme can't make such a certificate."""
     key = rsa.generate_private_key(65537, 2048)
     name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "device")])
@@ -91,7 +98,13 @@ def sign_with_pss():
 
 
 @pytest.mark.parametrize("kind", ["ECDSA", "RSA-PSS", "PKCS #1", "PKCS #1 in the chain"])
-def test_signature_of_the_certificate(authority, rsa_authority, tmp_path, caplog, kind):
+def test_signature_of_the_certificate(
+    authority: trustme.CA,
+    rsa_authority: trustme.CA,
+    tmp_path: Path,
+    caplog: pytest.LogCaptureFixture,
+    kind: str,
+) -> None:
     """BSI TR-02102-2 recommends PKCS #1 v1.5 only until 2025."""
     path = tmp_path / "device.pem"
     if kind == "RSA-PSS":
@@ -108,8 +121,8 @@ def test_signature_of_the_certificate(authority, rsa_authority, tmp_path, caplog
     assert all(str(path) in warning and "BSI TR-02102-2" in warning for warning in warnings)
 
 
-def check_connection(files, client, is_accepted):
-    async def main():
+def check_connection(files: tuple[Path, Path], client: ssl.SSLContext, is_accepted: bool) -> None:
+    async def main() -> None:
         server = await asyncio.start_server(
             lambda _, writer: writer.close(), "127.0.0.1", 0, ssl=create_ssl_context(*files)
         )

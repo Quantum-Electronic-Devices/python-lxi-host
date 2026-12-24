@@ -1,10 +1,12 @@
 import asyncio
 import socket
+from collections.abc import AsyncIterator, Callable, Coroutine
 from contextlib import asynccontextmanager
+from typing import Self
 
 import pytest
 
-from lxi_host.scpi import Block, Identity, Instrument, Number
+from lxi_host.scpi import Block, Context, Identity, Instrument, Number
 from lxi_host.vxi11 import Vxi11Server
 from lxi_host.vxi11.rpc import Arguments, pack_opaque, pack_record, pack_unsigned, read_record
 
@@ -27,41 +29,57 @@ PATIENT = 8000
 """Milliseconds. Nothing should ever need that long."""
 
 
-@pytest.fixture
-def instrument():
+class SlowInstrument(Instrument):
     """An instrument with a command that takes as long as the test wants."""
-    instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
-    instrument.started = asyncio.Event()
-    instrument.go_on = asyncio.Event()
-    instrument.voltages = []
+
+    def __init__(self) -> None:
+        super().__init__(Identity("Maker", "Model 1", "42", "1.0"))
+        self.started = asyncio.Event()
+        self.go_on = asyncio.Event()
+        self.voltages: list[float | str] = []
+
+
+@pytest.fixture
+def instrument() -> SlowInstrument:
+    instrument = SlowInstrument()
 
     @instrument.command("SLOW")
-    async def be_slow(context):
+    async def be_slow(context: Context) -> None:
         instrument.started.set()
         await instrument.go_on.wait()
 
     @instrument.command("SLOW?")
-    async def answer_slowly(context):
+    async def answer_slowly(context: Context) -> int:
         await be_slow(context)
         return 1
 
     @instrument.command("VOLTage", Number("V"))
-    async def set_voltage(context, voltage):
+    async def set_voltage(context: Context, voltage: float) -> None:
         assert context.user is None
         instrument.voltages.append(voltage)
 
     @instrument.command("*TRG")
-    async def trigger(context):
+    async def trigger(context: Context) -> None:
         instrument.voltages.append("trigger")
 
     return instrument
 
 
 @asynccontextmanager
-async def running(instrument, **options):
+async def running(
+    instrument: Instrument | dict[str, Instrument],
+    port_mapper_port: int | None = None,
+    max_message_length: int = 1 << 20,
+    max_links: int = 64,
+) -> AsyncIterator[Vxi11Server]:
     instruments = instrument if isinstance(instrument, dict) else {"inst0": instrument}
-    options.setdefault("port_mapper_port", None)
-    server = Vxi11Server(instruments, "127.0.0.1", **options)
+    server = Vxi11Server(
+        instruments,
+        "127.0.0.1",
+        port_mapper_port=port_mapper_port,
+        max_message_length=max_message_length,
+        max_links=max_links,
+    )
     await server.start()
     try:
         async with asyncio.timeout(TIMEOUT):
@@ -73,42 +91,52 @@ async def running(instrument, **options):
 class Channel:
     """Sends calls without checks, and returns the reply after the header."""
 
-    @classmethod
-    async def open(cls, port, program=CORE):
-        self = cls()
-        self.reader, self.writer = await asyncio.open_connection("127.0.0.1", port)
+    def __init__(
+        self,
+        reader: asyncio.StreamReader,
+        writer: asyncio.StreamWriter,
+        program: tuple[int, int],
+    ) -> None:
+        self.reader = reader
+        self.writer = writer
         self.program = program
-        return self
 
-    def pack(self, procedure, arguments=b""):
+    @classmethod
+    async def open(cls, port: int, program: tuple[int, int] = CORE) -> Self:
+        return cls(*await asyncio.open_connection("127.0.0.1", port), program)
+
+    def pack(self, procedure: int, arguments: bytes = b"") -> bytes:
         header = pack_unsigned(7, 0, 2, *self.program, procedure, 0, 0, 0, 0)
         return pack_record(header + arguments)
 
-    def send(self, procedure, arguments=b""):
+    def send(self, procedure: int, arguments: bytes = b"") -> None:
         self.writer.write(self.pack(procedure, arguments))
 
-    async def receive(self, status=0):
+    async def receive(self, status: int = 0) -> Arguments:
         reply = await read_record(self.reader, 1 << 20)
+        assert reply is not None
         assert reply[:24] == pack_unsigned(7, 1, 0, 0, 0, status)
         return Arguments(reply[24:])
 
-    async def call(self, procedure, arguments=b"", status=0):
+    async def call(self, procedure: int, arguments: bytes = b"", status: int = 0) -> Arguments:
         self.send(procedure, arguments)
         return await self.receive(status)
 
-    async def close(self):
+    async def close(self) -> None:
         self.writer.close()
         await self.writer.wait_closed()
 
 
 class Client(Channel):
     @classmethod
-    async def connect(cls, server, name=b"inst0", **options):
+    async def connect(cls, server: Vxi11Server, name: bytes = b"inst0", lock: bool = False) -> Self:
         self = await cls.open(server.port)
-        assert await self.create_link(name, **options) == 0
+        assert await self.create_link(name, lock) == 0
         return self
 
-    async def create_link(self, name=b"inst0", lock=False, lock_timeout=0):
+    async def create_link(
+        self, name: bytes = b"inst0", lock: bool = False, lock_timeout: int = 0
+    ) -> int:
         arguments = pack_unsigned(5, lock, lock_timeout) + pack_opaque(name)
         result = await self.call(CREATE_LINK, arguments)
         error = result.signed()
@@ -117,63 +145,76 @@ class Client(Channel):
         self.max_length = result.unsigned()
         return error
 
-    def write_call(self, data, flags=END, io_timeout=PATIENT, lock_timeout=0):
+    def write_call(
+        self, data: bytes, flags: int = END, io_timeout: int = PATIENT, lock_timeout: int = 0
+    ) -> bytes:
         numbers = pack_unsigned(self.link, io_timeout, lock_timeout, flags)
         return self.pack(WRITE, numbers + pack_opaque(data))
 
-    def send_write(self, *args, **options):
-        self.writer.write(self.write_call(*args, **options))
+    def send_write(
+        self, data: bytes, flags: int = END, io_timeout: int = PATIENT, lock_timeout: int = 0
+    ) -> None:
+        self.writer.write(self.write_call(data, flags, io_timeout, lock_timeout))
 
-    async def write(self, data, *args, **options):
-        self.send_write(data, *args, **options)
+    async def write(self, data: bytes, flags: int = END, io_timeout: int = PATIENT) -> int:
+        self.send_write(data, flags, io_timeout)
         result = await self.receive()
         error = result.signed()
         assert result.unsigned() == (0 if error else len(data))
         return error
 
-    def send_read(self, size=1000, flags=0, io_timeout=PATIENT, character=0):
+    def send_read(
+        self, size: int = 1000, flags: int = 0, io_timeout: int = PATIENT, character: int = 0
+    ) -> None:
         self.send(READ, pack_unsigned(self.link, size, io_timeout, 0, flags, character))
 
-    async def receive_data(self):
+    async def receive_data(self) -> tuple[int, int, bytes]:
         result = await self.receive()
         return result.signed(), result.signed(), result.opaque()
 
-    async def read(self, *args, **options):
-        self.send_read(*args, **options)
+    async def read(
+        self, size: int = 1000, flags: int = 0, io_timeout: int = PATIENT, character: int = 0
+    ) -> tuple[int, int, bytes]:
+        self.send_read(size, flags, io_timeout, character)
         return await self.receive_data()
 
-    async def query(self, text):
+    async def query(self, text: bytes) -> bytes:
         assert await self.write(text) == 0
         error, reason, data = await self.read()
         assert (error, reason) == (0, REASON_END)
         return data
 
-    async def simple(self, procedure, flags=0, lock_timeout=0, io_timeout=PATIENT):
+    async def simple(
+        self, procedure: int, flags: int = 0, lock_timeout: int = 0, io_timeout: int = PATIENT
+    ) -> int:
         arguments = pack_unsigned(self.link, flags, lock_timeout, io_timeout)
         return (await self.call(procedure, arguments)).signed()
 
-    async def read_stb(self):
+    async def read_stb(self) -> int:
         result = await self.call(READ_STB, pack_unsigned(self.link, 0, 0, 0))
         assert result.signed() == 0
         return result.unsigned()
 
-    async def lock(self, flags=0, lock_timeout=0):
+    async def lock(self, flags: int = 0, lock_timeout: int = 0) -> int:
         return (await self.call(LOCK, pack_unsigned(self.link, flags, lock_timeout))).signed()
 
-    async def on_link(self, procedure):
+    async def on_link(self, procedure: int) -> int:
         return (await self.call(procedure, pack_unsigned(self.link))).signed()
 
-    async def abort(self):
+    async def abort(self) -> int:
         channel = await Channel.open(self.abort_port, ABORT)
         result = await channel.call(1, pack_unsigned(self.link))
         await channel.close()
         return result.signed()
 
 
-def run(test):
+type Test = Callable[[SlowInstrument], Coroutine[object, object, None]]
+
+
+def run(test: Test) -> Callable[[SlowInstrument], None]:
     """Turn a coroutine function into a test."""
 
-    def wrapper(instrument):
+    def wrapper(instrument: SlowInstrument) -> None:
         asyncio.run(test(instrument))
 
     wrapper.__name__ = test.__name__
@@ -181,7 +222,7 @@ def run(test):
 
 
 @run
-async def test_query(instrument):
+async def test_query(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         assert client.abort_port == server.abort_port
@@ -194,16 +235,17 @@ async def test_query(instrument):
 
 
 @run
-async def test_port_mapper(instrument):
+async def test_port_mapper(instrument: SlowInstrument) -> None:
     async with running(instrument, port_mapper_port=0) as server:
+        assert server.port_mapper is not None
         channel = await Channel.open(server.port_mapper.port, (100000, 2))
         result = await channel.call(3, pack_unsigned(*CORE, 6, 0))
         assert result.unsigned() == server.port
         await channel.close()
 
 
-def test_port_mapper_port_in_use(instrument):
-    async def test():
+def test_port_mapper_port_in_use(instrument: SlowInstrument) -> None:
+    async def test() -> None:
         with socket.create_server(("127.0.0.1", 0)) as other:
             port = other.getsockname()[1]
             server = Vxi11Server({"inst0": instrument}, "127.0.0.1", port_mapper_port=port)
@@ -215,7 +257,7 @@ def test_port_mapper_port_in_use(instrument):
 
 
 @run
-async def test_other_programs_and_procedures(instrument):
+async def test_other_programs_and_procedures(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         await client.call(0)
@@ -231,7 +273,7 @@ async def test_other_programs_and_procedures(instrument):
 
 
 @run
-async def test_several_instruments(instrument):
+async def test_several_instruments(instrument: SlowInstrument) -> None:
     other = Instrument(Identity("Maker", "Model 2", "43", "1.0"))
     async with running({"inst0": instrument, "inst1": other}, max_links=3) as server:
         client = await Client.connect(server, b"")
@@ -255,11 +297,13 @@ async def test_several_instruments(instrument):
         assert await client.create_link(b"inst1") == 0
 
 
-def test_link_numbers_are_unique(instrument, monkeypatch):
+def test_link_numbers_are_unique(
+    instrument: SlowInstrument, monkeypatch: pytest.MonkeyPatch
+) -> None:
     numbers = iter([1, 1, 2])
     monkeypatch.setattr("secrets.randbelow", lambda limit: next(numbers))
 
-    async def test():
+    async def test() -> None:
         async with running(instrument) as server:
             clients = [await Client.connect(server) for _ in range(2)]
             assert [client.link for client in clients] == [1, 2]
@@ -268,7 +312,7 @@ def test_link_numbers_are_unique(instrument, monkeypatch):
 
 
 @run
-async def test_read_in_parts(instrument):
+async def test_read_in_parts(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         await client.write(b"*IDN?")
@@ -282,7 +326,7 @@ async def test_read_in_parts(instrument):
 
 
 @run
-async def test_write_in_parts(instrument):
+async def test_write_in_parts(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         await client.write(b"*ID", flags=0)
@@ -293,9 +337,9 @@ async def test_write_in_parts(instrument):
 
 
 @run
-async def test_newlines_in_blocks(instrument):
+async def test_newlines_in_blocks(instrument: SlowInstrument) -> None:
     @instrument.command("DATA?", Block())
-    async def data(context, value):
+    async def data(context: Context, value: bytes) -> bytes:
         return value
 
     async with running(instrument) as server:
@@ -305,7 +349,7 @@ async def test_newlines_in_blocks(instrument):
 
 
 @run
-async def test_message_too_long(instrument):
+async def test_message_too_long(instrument: SlowInstrument) -> None:
     async with running(instrument, max_message_length=10) as server:
         client = await Client.connect(server)
         await client.write(b"VOLT 1    ;", flags=0)
@@ -315,7 +359,7 @@ async def test_message_too_long(instrument):
 
 
 @run
-async def test_unread_answers(instrument):
+async def test_unread_answers(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         await client.write(b"*IDN?\n\n*IDN?\n")
@@ -329,7 +373,7 @@ async def test_unread_answers(instrument):
 
 
 @run
-async def test_slow_command(instrument):
+async def test_slow_command(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         await client.write(b"SLOW?")
@@ -343,7 +387,7 @@ async def test_slow_command(instrument):
 
 
 @run
-async def test_status_byte(instrument):
+async def test_status_byte(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         await client.write(b"*IDN?")
@@ -354,7 +398,7 @@ async def test_status_byte(instrument):
 
 
 @run
-async def test_clear(instrument):
+async def test_clear(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         await client.write(b"SLOW?\nVOLT 1\n")
@@ -371,7 +415,7 @@ async def test_clear(instrument):
 
 
 @run
-async def test_abort(instrument):
+async def test_abort(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         assert await client.abort() == 0
@@ -387,7 +431,7 @@ async def test_abort(instrument):
 
 
 @run
-async def test_lock(instrument):
+async def test_lock(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         first = await Client.connect(server)
         second = await Client.connect(server)
@@ -415,7 +459,7 @@ async def test_lock(instrument):
 
 
 @run
-async def test_lock_ends_with_the_connection(instrument):
+async def test_lock_ends_with_the_connection(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         first = await Client.connect(server, lock=True)
         second = await Client.connect(server)
@@ -428,7 +472,7 @@ async def test_lock_ends_with_the_connection(instrument):
 
 
 @run
-async def test_lost_connection(instrument):
+async def test_lost_connection(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         first = await Client.connect(server, lock=True)
         second = await Client.connect(server)
@@ -448,18 +492,21 @@ async def test_lost_connection(instrument):
 
 
 @run
-async def test_malformed_call(instrument):
+async def test_malformed_call(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         client.writer.write(pack_record(b"nonsense"))
         assert await client.reader.read() == b""
 
 
+type Calls = asyncio.Queue[bytes | None]
+
+
 @asynccontextmanager
-async def interrupt_server(received):
+async def interrupt_server(received: Calls) -> AsyncIterator[int]:
     """The part of a client that gets the service requests."""
 
-    async def serve(reader, writer):
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         while (call := await read_record(reader, 1000)) is not None:
             received.put_nowait(call)
         received.put_nowait(None)
@@ -467,26 +514,27 @@ async def interrupt_server(received):
 
     server = await asyncio.start_server(serve, "127.0.0.1", 0)
     try:
-        yield server.sockets[0].getsockname()[1]
+        port: int = server.sockets[0].getsockname()[1]
+        yield port
     finally:
         server.close()
 
 
-def channel_arguments(port, family=0):
+def channel_arguments(port: int, family: int = 0) -> bytes:
     # The address is wrong on purpose
     return pack_unsigned(0x01020304, port, 0x0607B1, 1, family)
 
 
-def srq_call(number, handle):
+def srq_call(number: int, handle: bytes) -> bytes:
     header = pack_unsigned(number, 0, 2, 0x0607B1, 1, 30, 0, 0, 0, 0)
     return header + pack_opaque(handle)
 
 
 @run
-async def test_service_requests(instrument):
-    received = asyncio.Queue()
+async def test_service_requests(instrument: SlowInstrument) -> None:
+    received: Calls = asyncio.Queue()
 
-    async def enable(client, active, handle=b"abc"):
+    async def enable(client: Client, active: bool, handle: bytes = b"abc") -> int:
         arguments = pack_unsigned(client.link, active) + pack_opaque(handle)
         return (await client.call(ENABLE_SRQ, arguments)).signed()
 
@@ -515,8 +563,8 @@ async def test_service_requests(instrument):
 
 
 @run
-async def test_service_request_channel_ends_with_the_connection(instrument):
-    received = asyncio.Queue()
+async def test_service_request_channel_ends_with_the_connection(instrument: SlowInstrument) -> None:
+    received: Calls = asyncio.Queue()
     async with running(instrument) as server, interrupt_server(received) as port:
         client = await Client.connect(server)
         assert (await client.call(CREATE_INTR, channel_arguments(port))).signed() == 0
@@ -525,7 +573,7 @@ async def test_service_request_channel_ends_with_the_connection(instrument):
 
 
 @run
-async def test_service_request_channel_fails(instrument):
+async def test_service_request_channel_fails(instrument: SlowInstrument) -> None:
     async with running(instrument) as server:
         client = await Client.connect(server)
         with socket.socket() as sock:
@@ -542,8 +590,8 @@ async def test_service_request_channel_fails(instrument):
 
 
 @run
-async def test_service_request_channel_closed_by_the_client(instrument):
-    writers = asyncio.Queue()
+async def test_service_request_channel_closed_by_the_client(instrument: SlowInstrument) -> None:
+    writers: asyncio.Queue[asyncio.StreamWriter] = asyncio.Queue()
     listener = await asyncio.start_server(lambda _, writer: writers.put_nowait(writer), "127.0.0.1")
     async with listener, running(instrument) as server:
         client = await Client.connect(server)
@@ -559,8 +607,8 @@ async def test_service_request_channel_closed_by_the_client(instrument):
             await asyncio.sleep(0.02)
 
 
-def test_close_while_a_command_runs(instrument):
-    async def test():
+def test_close_while_a_command_runs(instrument: SlowInstrument) -> None:
+    async def test() -> None:
         async with running(instrument) as server:
             client = await Client.connect(server, lock=True)
             await client.write(b"SLOW")
@@ -574,7 +622,7 @@ def test_close_while_a_command_runs(instrument):
 
 
 @run
-async def test_scpi_lock_ends_with_the_connection(instrument):
+async def test_scpi_lock_ends_with_the_connection(instrument: SlowInstrument) -> None:
     instrument.add_lock_commands()
     async with running(instrument) as server:
         first = await Client.connect(server)

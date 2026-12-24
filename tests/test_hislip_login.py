@@ -1,4 +1,6 @@
 import asyncio
+import ssl
+from pathlib import Path
 
 import pytest
 from test_hislip_encryption import (
@@ -9,10 +11,10 @@ from test_hislip_encryption import (
     start_tls,
     switch,
 )
-from test_hislip_server import FIRST_ID, running, slow_command
+from test_hislip_server import FIRST_ID, Client, Options, running, slow_command
 
 from lxi_host.hislip import ErrorCode, HislipServer, Message, MessageType
-from lxi_host.scpi import Identity, Instrument
+from lxi_host.scpi import Context, Identity, Instrument
 
 START = MessageType.AUTHENTICATION_START
 EXCHANGE = MessageType.AUTHENTICATION_EXCHANGE
@@ -20,45 +22,45 @@ GOOD = b"\0J\xc3\xbcrgen\0s\xc3\xa4cret"
 
 
 @pytest.fixture
-def instrument():
+def instrument() -> Instrument:
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
 
     @instrument.command("USER?")
-    async def user(context):
+    async def user(context: Context) -> str:
         return str(context.user).encode("unicode-escape").decode()
 
     return instrument
 
 
 @pytest.fixture(autouse=True)
-def short_delay(monkeypatch):
+def short_delay(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("lxi_host.hislip.server._REFUSAL_DELAY", 0.05)
 
 
-async def check_password(user, password):
+async def check_password(user: str, password: str) -> bool:
     if user == "error":
         raise ValueError("No database")
     return (user, password) == ("Jürgen", "säcret")
 
 
 @pytest.fixture
-def options(files):
+def options(files: tuple[Path, Path]) -> Options:
     return {"certificate": files[0], "key": files[1], "check_password": check_password}
 
 
-async def log_in(client, mechanism, data):
+async def log_in(client: Client, mechanism: bytes, data: bytes) -> Message:
     client.sync.send(START, payload=mechanism)
     return await client.sync.ask(EXCHANGE, payload=data)
 
 
-async def get_mechanisms(client):
+async def get_mechanisms(client: Client) -> bytes:
     response = await client.sync.ask(MessageType.GET_SASL_MECHANISM_LIST)
     assert response.type is MessageType.GET_SASL_MECHANISM_LIST_RESPONSE
     return response.payload
 
 
-def test_login(instrument, options, context):
-    async def main():
+def test_login(instrument: Instrument, options: Options, context: ssl.SSLContext) -> None:
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client, other = await open_client(server), await open_client(server)
             await start_tls(client, context)
@@ -81,10 +83,10 @@ def test_login(instrument, options, context):
     asyncio.run(main())
 
 
-def test_anonymous_login(instrument, options, context):
+def test_anonymous_login(instrument: Instrument, options: Options, context: ssl.SSLContext) -> None:
     del options["check_password"]
 
-    async def main():
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client = await open_client(server)
             await start_tls(client, context)
@@ -105,8 +107,10 @@ def test_anonymous_login(instrument, options, context):
         (b"\0error\0x", b"The password could not be checked"),
     ],
 )
-def test_refused_login(instrument, options, context, data, text):
-    async def main():
+def test_refused_login(
+    instrument: Instrument, options: Options, context: ssl.SSLContext, data: bytes, text: bytes
+) -> None:
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client = await open_client(server)
             await start_tls(client, context)
@@ -138,8 +142,10 @@ def test_refused_login(instrument, options, context, data, text):
         (b"ANONYMOUS", b"\xff"),
     ],
 )
-def test_malformed_login(instrument, options, context, mechanism, data):
-    async def main():
+def test_malformed_login(
+    instrument: Instrument, options: Options, context: ssl.SSLContext, mechanism: bytes, data: bytes
+) -> None:
+    async def main() -> None:
         async with running(instrument, **options) as server:
             client = await open_client(server)
             await start_tls(client, context)
@@ -150,8 +156,8 @@ def test_malformed_login(instrument, options, context, mechanism, data):
     asyncio.run(main())
 
 
-def test_wrong_order(instrument, options, context):
-    async def main():
+def test_wrong_order(instrument: Instrument, options: Options, context: ssl.SSLContext) -> None:
+    async def main() -> None:
         started, release = slow_command(instrument)
         async with running(instrument, **options) as server:
             client = await open_client(server)
@@ -178,9 +184,9 @@ def test_wrong_order(instrument, options, context):
     asyncio.run(main())
 
 
-def test_required_login(instrument, options, context):
-    async def main():
-        async with running(instrument, require_login=True, **options) as server:
+def test_required_login(instrument: Instrument, options: Options, context: ssl.SSLContext) -> None:
+    async def main() -> None:
+        async with running(instrument, **(options | {"require_login": True})) as server:
             client = await open_required(server)
             # A required login needs encryption
             assert client.response.control_code == 2
@@ -202,7 +208,7 @@ def test_required_login(instrument, options, context):
     asyncio.run(main())
 
 
-def test_wrong_options(instrument, files):
+def test_wrong_options(instrument: Instrument, files: tuple[Path, Path]) -> None:
     with pytest.raises(ValueError, match="with it a certificate"):
         HislipServer({"hislip0": instrument}, check_password=check_password)
     with pytest.raises(ValueError, match="needs a password check"):
