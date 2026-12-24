@@ -3,3 +3,6 @@ rules:
   # Use Dependabot's default cooldown instead of an explicit one
   dependabot-cooldown:
     disable: true
+  # actionlint doesn't know the new "$/" syntax for workflows of the same repository yet
+  self-repository:
+    disable: true
