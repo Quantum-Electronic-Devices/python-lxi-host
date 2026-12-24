@@ -20,12 +20,14 @@ from ..configuration import (
 )
 from .authentication import refuse_unauthorized
 from .forms import Receive, Scope, is_from_own_page, read_body
+from .pending import PENDING_PATH, Pending, PendingDetails, pending_document
 from .response import Response, problem, refused_document, wrong_method, xml_document
 
 _MAX_BODY_SIZE = 1 << 20
 _REALM = "LXI-API"
 
 type Handler = Callable[[Scope, Receive], Awaitable[Response]]
+type GetPending = Callable[[], Awaitable[Pending | None]]
 
 
 class DeviceSettings(Protocol):
@@ -75,13 +77,16 @@ class DeviceSettings(Protocol):
 class ConfigurationApi:
     """Answers the requests for the paths in handlers."""
 
-    def __init__(self, settings: DeviceSettings) -> None:
+    def __init__(self, settings: DeviceSettings, get_pending: GetPending | None = None) -> None:
         self._settings = settings
+        self._get_pending = get_pending or _get_nothing_pending
         self.handlers: dict[str, Handler] = {}
         endpoints = {
-            "common-configuration": _Endpoint(self._read_common, self._apply_common),
+            "common-configuration": _Endpoint(
+                self._read_common, self._apply_common, self._get_pending
+            ),
             "device-specific-configuration": _Endpoint(
-                self._read_device_specific, self._apply_device_specific
+                self._read_device_specific, self._apply_device_specific, self._get_pending
             ),
         }
         for name, endpoint in endpoints.items():
@@ -93,6 +98,14 @@ class ConfigurationApi:
         self.handlers[DeviceSpecificConfiguration.schema_path()] = serve_schema(
             read_schema(DeviceSpecificConfiguration)
         )
+        if get_pending is not None:
+            self.handlers[PENDING_PATH] = protect(self._respond_pending, settings)
+            self.handlers[PendingDetails.schema_path()] = serve_schema(read_schema(PendingDetails))
+
+    async def _respond_pending(self, scope: Scope, receive: Receive) -> Response:
+        if scope["method"] not in ("GET", "HEAD"):
+            return wrong_method("GET, HEAD")
+        return _done_or_pending(await self._get_pending())
 
     async def _read_common(self, *, is_public: bool) -> bytes:
         configuration = await read_with_mode(self._settings)
@@ -169,6 +182,7 @@ class _Read(Protocol):
 class _Endpoint(NamedTuple):
     read: _Read
     apply: Callable[[bytes], Awaitable[None]]
+    get_pending: GetPending
 
     async def respond_public(self, scope: Scope, receive: Receive) -> Response:
         """Everyone can read this, also without encryption."""
@@ -188,7 +202,17 @@ class _Endpoint(NamedTuple):
             await self.apply(body)
         except DocumentError as error:
             return refused_document(error)
-        return Response(200, "text/plain", b"", {})
+        return _done_or_pending(await self.get_pending())
+
+
+async def _get_nothing_pending() -> None:
+    """For devices that use new settings at once."""
+
+
+def _done_or_pending(pending: Pending | None) -> Response:
+    if pending is None:
+        return Response(200, "text/plain", b"", {"Cache-Control": "no-store"})
+    return pending_document(pending)
 
 
 def protect(handler: Handler, settings: DeviceSettings) -> Handler:

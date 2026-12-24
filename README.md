@@ -136,6 +136,20 @@ The settings are documents from `lxi_host.configuration`. Everyone can read them
 Changes need HTTPS, and a password or key. The page for the network settings then has the same users,
 so leave out `check_password`.
 
+If the device needs a while for new settings, or a restart, `get_pending` tells the clients about it:
+
+```python
+async def get_pending():
+    if system.needs_restart:
+        return Pending("Restart the device to use the new settings")
+    if system.is_changing:
+        return Pending("The network starts again", seconds=10)
+    return None
+
+
+app = WebApp(identify, settings=Settings(), get_pending=get_pending)
+```
+
 The LXI API can also give the device a certificate from a certificate authority:
 
 ```python

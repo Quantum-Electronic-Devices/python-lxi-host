@@ -2,6 +2,7 @@ import base64
 from copy import replace
 
 import pytest
+import xmlschema
 from test_web import device, request
 
 from lxi_host.configuration import (
@@ -28,7 +29,8 @@ from lxi_host.configuration import (
     Telnet,
     read_schema,
 )
-from lxi_host.web import WebApp
+from lxi_host.web import Pending, WebApp
+from lxi_host.web.pending import PendingDetails
 
 COMMON = "/lxi/api/common-configuration"
 DEVICE = "/lxi/api/device-specific-configuration"
@@ -359,6 +361,50 @@ def test_unsecure_mode(interface, is_unsecure):
     [answer] = CommonConfiguration.from_xml(body).interfaces
     assert answer.unsecure_mode is is_unsecure
     assert (b"Unsecure mode" in get("/lxi", settings=settings)[2]) is is_unsecure
+
+
+@pytest.mark.parametrize(
+    ("pending", "expected"),
+    [
+        (Pending("Restart the device"), (True, None, "Restart the device")),
+        (Pending("Wait", 0), (False, 0, "Wait")),
+    ],
+)
+def test_pending_settings(pending, expected):
+    async def get_pending():
+        return pending
+
+    settings = Settings()
+    app = WebApp(device, settings=settings, get_pending=get_pending)
+    schema = xmlschema.XMLSchema(request(app, PendingDetails.schema_path())[2].decode())
+    for path, document in ((COMMON, CONFIGURATION), (DEVICE, ADDRESSES)):
+        messages = [{"type": "http.request", "body": document.to_xml()}]
+        answer = request(app, path, "PUT", headers=[LOGIN], messages=messages)
+        for status, headers, body in (answer, request(app, "/lxi/api/pending", headers=[LOGIN])):
+            assert (status, headers["content-type"]) == (202, "application/xml")
+            schema.validate(body.decode())
+            assert PendingDetails.from_xml(body) == PendingDetails("/lxi/api/pending", *expected)
+    assert len(settings.applied) == 2
+
+    pending = None
+    status, _, body = request(app, "/lxi/api/pending", headers=[LOGIN])
+    assert (status, body) == (200, b"")
+
+
+def test_who_can_see_pending_settings():
+    async def get_pending():
+        raise AssertionError("Nobody may see it")
+
+    path = "/lxi/api/pending"
+    app = WebApp(device, settings=Settings(), get_pending=get_pending)
+    assert request(app, path)[0] == 401
+    assert request(app, path, "PUT", headers=[LOGIN])[0] == 405
+    # Not after a change that failed
+    messages = [{"type": "http.request", "body": b"nonsense"}]
+    assert request(app, COMMON, "PUT", headers=[LOGIN], messages=messages)[0] == 400
+    assert get(path, LOGIN)[0] == 404
+    with pytest.raises(ValueError, match="Only the settings"):
+        WebApp(device, get_pending=get_pending)
 
 
 def test_welcome_page_without_settings():

@@ -7,7 +7,13 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
-from .api import ConfigurationApi, DeviceSettings, is_service_enabled, read_with_mode
+from .api import (
+    ConfigurationApi,
+    DeviceSettings,
+    GetPending,
+    is_service_enabled,
+    read_with_mode,
+)
 from .authentication import refuse_unauthorized
 from .certificates import CertificateApi
 from .forms import Receive, Scope, get_header, is_from_own_page, read_form
@@ -49,6 +55,7 @@ class WebApp:
         network: NetworkConfiguration | None = None,
         check_password: Callable[[str, str], Awaitable[bool]] | None = None,
         settings: DeviceSettings | None = None,
+        get_pending: GetPending | None = None,
         certificates: "CertificateStore | None" = None,
         logo: Path | None = None,
     ) -> None:
@@ -64,6 +71,8 @@ class WebApp:
 
         The settings are for the LXI API, with which other programs read and change them. The page
         for the network settings then has the same users, instead of a password check of its own.
+        If the device doesn't use new settings at once, get_pending returns what it still has to do,
+        or None once it is ready. It is called after each change, and when a client asks.
         With the certificates, they can also give the device a new one.
 
         LXI requires its logo on the pages. The LXI Consortium licenses it to manufacturers, so it
@@ -78,6 +87,8 @@ class WebApp:
             check_password = settings.check_password
         if network is not None and check_password is None:
             raise ValueError("The network settings need a password check")
+        if get_pending is not None and settings is None:
+            raise ValueError("Only the settings can be pending")
         if certificates is not None and settings is None:
             raise ValueError("The certificates need the settings, which check the password")
         self._identify = identify
@@ -87,7 +98,7 @@ class WebApp:
         self._get_indicator = get_indicator
         self._is_indicating = False
         self._settings = settings
-        self._api = {} if settings is None else ConfigurationApi(settings).handlers
+        self._api = {} if settings is None else ConfigurationApi(settings, get_pending).handlers
         self._certificates = (
             None
             if certificates is None or settings is None
