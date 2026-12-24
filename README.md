@@ -357,6 +357,18 @@ async def sweep(context):
     await hardware.sweep()
 ```
 
+If the device consists of several logical instruments, such as the channels of a power supply, clients can
+select one with `INSTrument CH2`. The commands after it are for this one:
+
+```python
+channels = LogicalInstruments(instrument, ["CH1", "CH2"])
+
+
+@instrument.command("SOURce:CURRent", Number("A", minimum=0, maximum=1))
+async def set_current(context, current):
+    await hardware.set_current(channels.get_selected(context), current)
+```
+
 `TriggerModel` adds `INITiate`, `ABORt`, `*TRG` and the settings in `TRIGger` and `ARM`, such as
 `TRIGger:SOURce`, `:COUNt` and `:DELay`. It calls a function of the program for each trigger:
 

@@ -5,6 +5,7 @@ from .errors import ErrorQueue, ScpiError
 from .expressions import NumericList
 from .formats import NumberFormat, Numbers, add_format_commands
 from .instrument import Context, Identity, Instrument
+from .logical import LogicalInstruments
 from .parameters import ArbitraryText, Block, Boolean, Choice, Number, Text, Word
 from .session import Session
 from .status import Operation, Questionable
@@ -22,6 +23,7 @@ __all__ = [
     "ErrorQueue",
     "Identity",
     "Instrument",
+    "LogicalInstruments",
     "Number",
     "NumberFormat",
     "Numbers",
