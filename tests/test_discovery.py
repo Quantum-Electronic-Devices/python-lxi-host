@@ -241,6 +241,69 @@ def test_another_device_takes_the_names_later(names, hostname, caplog):
     assert "Another device uses the names 'LXI test N' and 'lxi-test-n'" in caplog.text
 
 
+class Names:
+    """Stores the names of a device."""
+
+    def __init__(self, *names):
+        self.names = names
+        self.is_saved = asyncio.Event()
+
+    def device(self):
+        return Announcement(
+            *self.names, ["192.0.2.1"], SERVICES, ["127.0.0.2"], save_names=self.save
+        )
+
+    async def save(self, service_name, hostname):
+        self.names = service_name, hostname
+        self.is_saved.set()
+
+
+def test_changed_names_are_saved():
+    async def scenario():
+        stored = Names("LXI test U", "lxi-test-u")
+        device = stored.device()
+        await device.start()
+        assert not stored.is_saved.is_set()
+        other = await start_careless_device(*stored.names)
+        try:
+            await stored.is_saved.wait()
+            assert stored.names == ("LXI test U (2)", "lxi-test-u-2")
+            await device.close()
+            # The next number follows, instead of a second one
+            second = await start_careless_device(stored.names[0], "lxi-test-other")
+            try:
+                device = stored.device()
+                await device.start()
+                assert stored.names == ("LXI test U (3)", "lxi-test-u-2")
+            finally:
+                await second.async_close()
+        finally:
+            await other.async_close()
+            await device.close()
+
+    run(scenario())
+
+
+def test_error_while_saving_the_names(caplog):
+    async def fail(service_name, hostname):
+        raise OSError("Disk full")
+
+    async def scenario():
+        first = announcement("LXI test V", "lxi-test-v")
+        second = Announcement(
+            "LXI test V", "lxi-test-v", ["192.0.2.2"], SERVICES, ["127.0.0.3"], save_names=fail
+        )
+        try:
+            await first.start()
+            await second.start()
+            assert await look_up("LXI test V (2)", "_lxi._tcp")
+        finally:
+            await asyncio.gather(first.close(), second.close())
+
+    run(scenario())
+    assert "The new names could not be saved" in caplog.text
+
+
 def test_error_while_changing_the_names(monkeypatch, caplog):
     async def scenario():
         device = announcement("LXI test P", "lxi-test-p")
