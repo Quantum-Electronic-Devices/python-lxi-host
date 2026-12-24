@@ -12,6 +12,7 @@ from .session import Session
 from .status import Operation, Questionable
 from .steps import Step
 from .tcp import TcpServer
+from .timer import Timer
 from .trigger import TriggerModel
 
 __all__ = [
@@ -38,6 +39,7 @@ __all__ = [
     "Step",
     "TcpServer",
     "Text",
+    "Timer",
     "TriggerModel",
     "Word",
     "add_format_commands",

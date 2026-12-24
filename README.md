@@ -426,6 +426,9 @@ instrument.add_memory_commands(["SOURce:VOLTage", "OUTPut"], count=10)
 `instrument.add_clock_commands()` adds `SYSTem:DATE?`, `SYSTem:TIME?` and `SYSTem:TZONe`. With `set_time`, a
 coroutine function that gets a `datetime`, clients can also set the clock.
 
+`Timer(instrument)` adds a timer in seconds that clients start with `SYSTem:TIME:TIMer ON`. The program can read
+its `value`, for example for the time of a measurement.
+
 The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`, the commands for
 macros (`*DMC`, `*EMC` and others), the `SYSTem:ERRor` and `SYSTem:HELP` commands, `SYSTem:VERSion?` and
 the `STATus` commands itself. IEEE 488.2 also requires `*RST`
