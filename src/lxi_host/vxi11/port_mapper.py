@@ -47,6 +47,7 @@ class PortMapper(RpcServer):
         """The programs are the TCP ports by program number and version. They can change."""
         super().__init__(host, port)
         self._programs = programs
+        self._udp_host = host or "0.0.0.0"
         self._transport: asyncio.DatagramTransport | None = None
 
     @property
@@ -62,7 +63,7 @@ class PortMapper(RpcServer):
         await super().start()
         try:
             self._transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                lambda: _Datagrams(self), local_addr=(self._host or "0.0.0.0", self._port)
+                lambda: _Datagrams(self), local_addr=(self._udp_host, self._port)
             )
         except BaseException:
             await self.close()

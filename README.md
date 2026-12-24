@@ -22,6 +22,7 @@ has been tested for LXI conformance.
 - [Web pages](#web-pages)
 - [SCPI commands](#scpi-commands)
 - [Discovery](#discovery)
+- [Events](#events)
 - [Event log](#event-log)
 - [Development](#development)
 - [Specifications](#specifications)
@@ -377,6 +378,34 @@ await announcement.close()
 ```
 
 A network reset (LCI) has to restore the default names, so delete the file then.
+
+## Events
+
+LXI devices tell each other over the network that something has happened, for example to trigger a
+measurement. `EventReceiver` calls a function when that happens:
+
+```python
+from lxi_host.events import EventReceiver
+
+
+async def trigger(message):
+    if message.is_true:
+        await hardware.trigger()
+
+
+events = EventReceiver(domain=0, clock=clock, log=log)
+events.on("LAN0", trigger)
+await events.start()
+...
+await events.close()
+```
+
+It listens on port 5044, over UDP multicast and TCP. An event can have a time in the future. With a `clock`,
+the function is called at this time, otherwise at once. The `clock` and the `log` are the ones of the next
+chapter, and both are optional.
+
+Events have neither encryption nor a login. If they are on, report the device as unsecure
+(`other_unsecure_protocols_enabled`).
 
 ## Event log
 
