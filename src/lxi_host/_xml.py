@@ -8,7 +8,7 @@ import dataclasses
 import re
 from base64 import b64decode, b64encode
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, ClassVar, NamedTuple, Self, dataclass_transform, override
+from typing import ClassVar, NamedTuple, Self, cast, dataclass_transform, overload, override
 from xml.etree import ElementTree
 
 _XSI = "http://www.w3.org/2001/XMLSchema-instance"
@@ -63,9 +63,14 @@ BASE64 = Kind(
 )
 
 
+def _erase[T](kind: Kind[T]) -> Kind[object]:
+    # A field only gets values of its own type, so format never sees another one
+    return cast(Kind[object], kind)
+
+
 class _Attribute(NamedTuple):
     name: str
-    kind: Kind[Any]
+    kind: Kind[object]
 
 
 class _Child(NamedTuple):
@@ -73,7 +78,7 @@ class _Child(NamedTuple):
     cls: "type[Element] | None"
     """None for an element that has only a text."""
     is_list: bool
-    kind: Kind[Any] = STRING
+    kind: Kind[object] = _erase(STRING)
     """How to read the text of an element without a class."""
 
 
@@ -104,38 +109,68 @@ class Extension:
     def is_unsecure(self) -> bool:
         """Return True if the setting makes the device unsecure."""
         value = self.attributes.get("unsecureEnabled", "false")
-        return bool(_parse(BOOLEAN, value, f"{self.name}/@unsecureEnabled"))
+        return _parse(BOOLEAN, value, f"{self.name}/@unsecureEnabled")
 
 
-# These return Any, like dataclasses.field, so that they fit to the type of each field
+# Like dataclasses.field, these say that they return a value of the field
 
 
-def attribute(name: str, kind: Kind[Any], **options: Any) -> Any:
+def _field[T](
+    part: "_Attribute | _Child | _Extensions", default: T, repr: bool = True, kw_only: bool = False
+) -> T:
+    if default is dataclasses.MISSING:
+        return cast(T, dataclasses.field(metadata={_KEY: part}, repr=repr, kw_only=kw_only))
+    return dataclasses.field(default=default, metadata={_KEY: part}, repr=repr, kw_only=kw_only)
+
+
+@overload
+def attribute[T](name: str, kind: Kind[T], *, repr: bool = True) -> T: ...
+@overload
+def attribute[T, D](name: str, kind: Kind[T], *, default: D, repr: bool = True) -> T | D: ...
+def attribute[T](
+    name: str, kind: Kind[T], *, default: object = dataclasses.MISSING, repr: bool = True
+) -> object:
     """A field that is an attribute. It is required unless there is a default.
 
     None means that the attribute is missing.
     """
-    return dataclasses.field(metadata={_KEY: _Attribute(name, kind)}, **options)
+    return _field(_Attribute(name, _erase(kind)), default, repr)
 
 
-def child(name: str, cls: "type[Element]", *, default: None) -> Any:
+def child[E: Element](name: str, cls: type[E], *, default: None) -> E | None:
     """A field that is an optional child element, or None."""
-    return dataclasses.field(default=default, metadata={_KEY: _Child(name, cls, False)})
+    return _field(_Child(name, cls, False), default)
 
 
-def children(name: str, cls: "type[Element] | None" = None, *, default: tuple[()]) -> Any:
+@overload
+def children(name: str, *, default: tuple[()]) -> tuple[str, ...]: ...
+@overload
+def children[E: Element](name: str, cls: type[E], *, default: tuple[()]) -> tuple[E, ...]: ...
+def children(
+    name: str, cls: "type[Element] | None" = None, *, default: tuple[()]
+) -> tuple[object, ...]:
     """A field that is a sequence of child elements. Without a class, they are strings."""
-    return dataclasses.field(default=default, metadata={_KEY: _Child(name, cls, True)})
+    return _field(_Child(name, cls, True), default)
 
 
-def text(name: str, kind: Kind[Any], **options: Any) -> Any:
+@overload
+def text[T](name: str, kind: Kind[T], *, kw_only: bool = False) -> T: ...
+@overload
+def text[T, D](name: str, kind: Kind[T], *, default: D) -> T | D: ...
+def text[T](
+    name: str,
+    kind: Kind[T],
+    *,
+    default: object = dataclasses.MISSING,
+    kw_only: bool = False,
+) -> object:
     """A field that is a child element with only a text. It is required unless it has a default."""
-    return dataclasses.field(metadata={_KEY: _Child(name, None, False, kind)}, **options)
+    return _field(_Child(name, None, False, _erase(kind)), default, kw_only=kw_only)
 
 
-def extensions(*, default: tuple[()]) -> Any:
+def extensions(*, default: tuple[()]) -> tuple[Extension, ...]:
     """A field that is a sequence of Extension. It has to be the last one."""
-    return dataclasses.field(default=default, metadata={_KEY: _Extensions()})
+    return _field(_Extensions(), default)
 
 
 @dataclass_transform(
@@ -154,8 +189,8 @@ class Element:
     """
 
     @override
-    def __init_subclass__(cls, **options: Any) -> None:
-        super().__init_subclass__(**options)
+    def __init_subclass__(cls) -> None:
+        super().__init_subclass__()
         dataclasses.dataclass(frozen=True)(cls)
 
     def check(self) -> None:
@@ -183,7 +218,7 @@ class Element:
     @classmethod
     def read(cls, element: ElementTree.Element, namespace: str) -> Self:
         """Return the object for an element."""
-        values: dict[str, Any] = {}
+        values: dict[str, object] = {}
         attributes = dict(element.attrib)
         elements = list(element)
         place = element.tag.rpartition("}")[2]
@@ -279,14 +314,14 @@ def _get_parts(cls: type[Element]) -> list[tuple[str, _Attribute | _Child | _Ext
     return [(field.name, field.metadata[_KEY]) for field in dataclasses.fields(cls)]  # type: ignore[arg-type]
 
 
-def _parse(kind: Kind[Any], text: str, place: str) -> Any:
+def _parse[T](kind: Kind[T], text: str, place: str) -> T:
     try:
         return kind.parse(text)
     except ValueError as error:
         raise DocumentError(f"{place}: {error}") from None
 
 
-def _read_text(element: ElementTree.Element, part: _Child) -> Any:
+def _read_text(element: ElementTree.Element, part: _Child) -> object:
     if len(element) or element.attrib:
         raise DocumentError(f"{part.name} can only contain text")
     return _parse(part.kind, element.text or "", part.name)

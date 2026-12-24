@@ -1,11 +1,32 @@
 """The forms that a browser sends."""
 
-from collections.abc import Awaitable, Callable, MutableMapping
-from typing import Any
+from collections.abc import Awaitable, Callable, Iterable, MutableMapping
+from typing import NotRequired, TypedDict, cast
 from urllib.parse import parse_qsl, urlsplit
 
-type Scope = MutableMapping[str, Any]
-type Receive = Callable[[], Awaitable[MutableMapping[str, Any]]]
+type Message = MutableMapping[str, object]
+"""What ASGI servers and applications send to each other, and also the scope of a request."""
+type Receive = Callable[[], Awaitable[Message]]
+
+
+class Scope(TypedDict):
+    """The parts of the scope of an HTTP request that are used here."""
+
+    method: str
+    scheme: str
+    path: str
+    raw_path: bytes
+    query_string: bytes
+    headers: Iterable[tuple[bytes, bytes]]
+    server: NotRequired[tuple[str, int | None] | None]
+
+
+class _Request(TypedDict):
+    """A part of the content of an HTTP request."""
+
+    body: NotRequired[bytes]
+    more_body: NotRequired[bool]
+
 
 _MAX_SIZE = 65536
 
@@ -36,10 +57,11 @@ async def read_body(receive: Receive, max_size: int) -> bytes | None:
         message = await receive()
         if message["type"] != "http.request":
             return None
-        body += message.get("body", b"")
+        request = cast(_Request, message)
+        body += request.get("body", b"")
         if len(body) > max_size:
             return None
-        if not message.get("more_body", False):
+        if not request.get("more_body", False):
             return bytes(body)
 
 

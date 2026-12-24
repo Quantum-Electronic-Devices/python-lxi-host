@@ -9,7 +9,7 @@ import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from typing import Any, cast, override
+from typing import cast, override
 
 import ifaddr
 from zeroconf import (  # type: ignore[attr-defined]  # some are missing in __all__
@@ -374,7 +374,7 @@ class _Listener(RecordUpdateListener):
         self._on_news = on_news
 
     @override
-    def async_update_records(self, *_: Any) -> None:
+    def async_update_records(self, *_: object) -> None:
         """The cache does not have the records yet."""
 
     @override
@@ -396,7 +396,7 @@ class _LocalFilter(asyncio.DatagramProtocol):
         ]
 
     @override
-    def datagram_received(self, data: bytes, addr: tuple[str | Any, int]) -> None:
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         source = ipaddress.ip_address(addr[0])
         # A socket for both versions shows IPv4 addresses like this
         source = getattr(source, "ipv4_mapped", None) or source

@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Protocol
 
 from .event_log import EventLog
 
@@ -59,7 +59,7 @@ class TriggerBus:
         self._log = log
         self._settings = [ChannelSettings()] * CHANNELS
         self._handlers: dict[int, ChannelHandler] = {}
-        self._tasks: set[asyncio.Future[Any]] = set()
+        self._tasks: set[asyncio.Task[None]] = set()
 
     @property
     def settings(self) -> tuple[ChannelSettings, ...]:

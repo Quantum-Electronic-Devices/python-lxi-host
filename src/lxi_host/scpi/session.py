@@ -1,7 +1,6 @@
 """The connection of one client to an instrument."""
 
 import logging
-from typing import Any
 
 from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat
@@ -112,7 +111,7 @@ class Session:
         return await _call(command, context, values, setting)
 
     async def _run_in_background(
-        self, command: Command, context: Context, values: list[Any]
+        self, command: Command, context: Context, values: list[object]
     ) -> None:
         try:
             await _call(command, context, values)
@@ -121,7 +120,7 @@ class Session:
 
 
 async def _call(
-    command: Command, context: Context, values: list[Any], setting: tuple[Parameter, ...] = ()
+    command: Command, context: Context, values: list[object], setting: tuple[Parameter, ...] = ()
 ) -> str | None:
     """Return the answer of a query, or None. All errors become a ScpiError.
 

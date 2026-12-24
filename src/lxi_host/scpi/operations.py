@@ -2,7 +2,6 @@
 
 import asyncio
 from collections.abc import Callable, Coroutine
-from typing import Any
 
 from .errors import ScpiError
 
@@ -19,7 +18,7 @@ class PendingOperations:
         self._is_requested = False
         self._wake = asyncio.Event()
 
-    def start(self, operation: Coroutine[Any, Any, None]) -> None:
+    def start(self, operation: Coroutine[object, object, None]) -> None:
         """Run it until it has to wait for something, and the rest in the background."""
         if len(self._tasks) >= _MAX_OPERATIONS:
             operation.close()

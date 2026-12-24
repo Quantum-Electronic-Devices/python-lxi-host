@@ -5,16 +5,19 @@ import contextlib
 import re
 import socket
 import ssl
-from collections.abc import Callable, Generator
+from collections.abc import Awaitable, Callable, Generator
 from pathlib import Path
-from typing import Any, override
+from typing import Literal, Never, cast, override
 
 import uvicorn
 
 from .._server import Host, listen_on_one_port
 from .._tls import ReplaceableContext, create_ssl_context
 from .app import Send, get_host
-from .forms import Receive, Scope
+from .forms import Message, Receive, Scope
+
+# Frameworks have different types for the parameters of an application, and Never fits to all
+type Application = Callable[[Never, Never, Never], Awaitable[object]]
 
 DEFAULT_PORT = 443
 DEFAULT_REDIRECT_PORT = 80
@@ -30,7 +33,7 @@ class WebServer:
 
     def __init__(
         self,
-        app: Callable[..., Any],
+        app: Application,
         certificate: Path,
         key: Path,
         host: Host = None,
@@ -76,16 +79,14 @@ class WebServer:
         """
         if self._server is not None:
             raise RuntimeError("The server is already running")
-        options = {"http": "zttp", "http2": True} if self._http2 else {"http": "h11"}
         self._tls = ReplaceableContext(self._create_ssl_context())
-        context = self._tls.listening
-        config = _config(self._app, ssl_context_factory=lambda *_: context, **options)
+        config = _config(self._app, "zttp" if self._http2 else "h11", self._tls.listening)
         config.load()
         try:
             self._server = _Server(config, await _listen(self._host, self._port))
             if self._redirect_port is not None:
                 sockets = await _listen(self._host, self._redirect_port)
-                self._redirect_server = _Server(_config(self._redirect, http="h11"), sockets)
+                self._redirect_server = _Server(_config(self._redirect, "h11"), sockets)
                 await self._redirect_server.start()
             await self._server.start()
         except BaseException:
@@ -108,15 +109,16 @@ class WebServer:
         self._redirect_server = self._server = None
         await asyncio.gather(*(server.close() for server in servers))
 
-    async def _redirect(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def _redirect(self, scope: Message, receive: Receive, send: Send) -> None:
         """Send a client from HTTP to the same address with HTTPS."""
-        host = get_host(scope)
+        request = cast(Scope, scope)
+        host = get_host(request)
         headers = [(b"content-length", b"0")]
         if host is not None:
             port = "" if self.port == DEFAULT_PORT else f":{self.port}"
-            url = f"https://{_PORT.sub('', host)}{port}".encode("ascii") + scope["raw_path"]
-            if scope["query_string"]:
-                url += b"?" + scope["query_string"]
+            url = f"https://{_PORT.sub('', host)}{port}".encode("ascii") + request["raw_path"]
+            if request["query_string"]:
+                url += b"?" + request["query_string"]
             headers.append((b"location", url))
         # Not a permanent redirect, because browsers would remember it even if HTTPS is given up
         status = 400 if host is None else 307
@@ -129,7 +131,11 @@ class WebServer:
         return context
 
 
-def _config(app: Callable[..., Any], **options: Any) -> uvicorn.Config:
+def _config(
+    app: Application,
+    http: Literal["h11", "zttp"],
+    context: ssl.SSLContext | None = None,
+) -> uvicorn.Config:
     return uvicorn.Config(
         app,
         interface="asgi3",
@@ -140,7 +146,9 @@ def _config(app: Callable[..., Any], **options: Any) -> uvicorn.Config:
         proxy_headers=False,
         server_header=False,
         timeout_graceful_shutdown=_CLOSE_TIMEOUT,
-        **options,
+        http=http,
+        http2=http == "zttp",
+        ssl_context_factory=None if context is None else lambda *_: context,
     )
 
 

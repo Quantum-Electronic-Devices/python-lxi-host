@@ -4,7 +4,7 @@ import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Collection, Coroutine, Sequence
 from copy import replace
-from typing import Any, NamedTuple, override
+from typing import NamedTuple, override
 
 from .._server import StreamServer
 from ..clock import Clock, wait_until
@@ -155,7 +155,7 @@ class EventReceiver:
             self._states[message.name] = message.is_true
         self._start(self._respond(response, messages))
 
-    def _start(self, coroutine: Coroutine[Any, Any, None]) -> None:
+    def _start(self, coroutine: Coroutine[object, object, None]) -> None:
         task = asyncio.create_task(coroutine)
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
@@ -180,7 +180,7 @@ class _UdpReceiver(asyncio.DatagramProtocol):
         self._receive = receive
 
     @override
-    def datagram_received(self, data: bytes, addr: tuple[str | Any, int]) -> None:
+    def datagram_received(self, data: bytes, addr: tuple[str, int]) -> None:
         try:
             message = EventMessage.from_bytes(data)
         except ValueError as error:
