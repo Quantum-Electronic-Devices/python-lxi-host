@@ -1,0 +1,5 @@
+# What the example device does not do yet, by the numbers of the LXI rules.
+# Remove a line together with its fault: the validator fails if a check on this list passes.
+9.3        # The device can't be made to identify itself
+9.4        # There is no page for the LAN configuration
+9.9        # The LXI Consortium licenses its logo, so the example has none
