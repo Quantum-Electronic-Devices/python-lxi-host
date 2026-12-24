@@ -8,7 +8,13 @@ from typing import TYPE_CHECKING, Any
 
 from .formats import Numbers
 from .parameters import Choice, Number, Parameter, Word, format_value
-from .quantities import convert, find_quantity, find_related_units, normalize_unit
+from .quantities import (
+    convert,
+    find_quantity,
+    find_related_quantities,
+    find_related_units,
+    normalize_unit,
+)
 
 if TYPE_CHECKING:
     from .instrument import Command, Context, Instrument
@@ -38,8 +44,13 @@ class Units:
     """The units in which one client writes and reads numbers without a unit."""
 
     def __init__(
-        self, defaults: Mapping[str, str] | None = None, local_units: Sequence[LocalUnit] = ()
+        self,
+        defaults: Mapping[str, str] | None = None,
+        local_units: Sequence[LocalUnit] = (),
+        impedance: float | None = None,
     ) -> None:
+        self.impedance = impedance
+        """See Instrument.impedance."""
         self._defaults = {} if defaults is None else defaults
         """The units that apply until the client chooses, by the quantity."""
         self._local_units = local_units
@@ -59,11 +70,9 @@ class Units:
     def choose_locally(self, pattern: str, suffixes: tuple[int, ...], unit: str) -> None:
         self._chosen_locally[pattern, suffixes] = unit
 
-    def find_part(self, header: str) -> "Units":
+    def find_part(self, header: str, impedance: float | None = None) -> "Units":
         """Return the units for the command with this header."""
-        if not self._local_units:
-            return self
-        units = Units(self._defaults, self._local_units)
+        units = Units(self._defaults, self._local_units, impedance)
         units._chosen, units._chosen_locally = self._chosen, self._chosen_locally
         nodes = header.removesuffix("?").split(":")
         # The longest path comes last and replaces the others
@@ -91,12 +100,12 @@ class Units:
         target = self.find(unit)
         if target == unit or not math.isfinite(value):
             return value
-        return float(f"{convert(Decimal(str(value)), unit, target):.{_DIGITS}g}")
+        return float(f"{convert(Decimal(str(value)), unit, target, self.impedance):.{_DIGITS}g}")
 
     def parse(self, parameters: Sequence[Parameter], texts: list[str]) -> list[Any]:
         """Return the values of the parameters, in the units of the program."""
         return [
-            parameter.parse(text, self.find(parameter.unit))
+            parameter.parse(text, self.find(parameter.unit), self.impedance)
             if isinstance(parameter, Number) and not parameter.is_difference
             else parameter.parse(text)
             for parameter, text in zip(parameters, texts, strict=False)
@@ -151,12 +160,16 @@ def _find_unit(value: Any, parameter: Parameter) -> str:
     return ""
 
 
-def _find_names(quantity: str, unit: str) -> tuple[dict[str, str], dict[str, Word]]:
+def _find_names(
+    quantity: str, unit: str, impedance: float | None
+) -> tuple[dict[str, str], dict[str, Word]]:
     """Return the unit for each name that clients can use, and the name for each unit."""
     if quantity == "TIME":
         names = _TIMES
     else:
-        names = {name: name for name in find_related_units(unit)} | _ALIASES.get(quantity, {})
+        names = {name: name for name in find_related_units(unit, impedance)}
+        for related_quantity in find_related_quantities(quantity, impedance):
+            names |= _ALIASES.get(related_quantity, {})
     words: dict[str, Word] = {}
     for name, target in names.items():
         # The first name is the one for the answers
@@ -185,7 +198,7 @@ def add_unit_commands(instrument: "Instrument", units: Sequence[str]) -> dict[st
 
 
 def _add_commands(instrument: "Instrument", quantity: str, unit: str) -> None:
-    names, words = _find_names(quantity, unit)
+    names, words = _find_names(quantity, unit, instrument.impedance)
 
     @instrument.command(f"UNIT:{quantity}", Choice(*names), ignores_lock=True)
     async def choose(context: "Context", name: Word) -> None:
@@ -199,7 +212,7 @@ def _add_commands(instrument: "Instrument", quantity: str, unit: str) -> None:
 def add_local_unit_command(instrument: "Instrument", path: str, name: str) -> LocalUnit:
     unit = normalize_unit(name)
     quantity = _find_quantity(unit)
-    names, words = _find_names(quantity, unit)
+    names, words = _find_names(quantity, unit, instrument.impedance)
     pattern = f"{path}:UNIT"
 
     @instrument.command(pattern, Choice(*names), ignores_lock=True)

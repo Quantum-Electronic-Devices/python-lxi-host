@@ -85,8 +85,9 @@ class Number:
     """A decimal number, with an optional unit such as W. The value is in that unit.
 
     Clients can also use a related unit, and the value is converted: W and DBM, V and DBV, A and
-    DBA, K, CEL and FAR, RAD and DEG, or S, MIN and HR. Set is_difference for a number such as
-    the width of a step, because 5 K more is not the same as 5 K.
+    DBA, K, CEL and FAR, RAD and DEG, or S, MIN and HR. If the instrument has an impedance, V and W
+    are related too. Set is_difference for a number such as the width of a step, because 5 K more
+    is not the same as 5 K.
 
     The client can write MINimum, MAXimum and DEFault if the matching value is given here. It can
     also write INFinity if the maximum is math.inf, NINFinity if the minimum is -math.inf, and NAN
@@ -107,24 +108,29 @@ class Number:
     def syntax(self) -> str:
         return "<numeric_value>"
 
-    def parse(self, text: str, unit: str | None = None) -> float:
-        """Return the value. The unit is the one of a number without a unit, if it is another."""
+    def parse(self, text: str, unit: str | None = None, impedance: float | None = None) -> float:
+        """Return the value. The unit is the one of a number without a unit, if it is another.
+
+        The impedance is for the conversion between power and voltage.
+        """
         text = text.upper()
         unit = normalize_unit(self.unit) if unit is None else unit
         if match := _NUMBER.fullmatch(text):
-            number, unit = self._read(unit, **match.groupdict(default="0"))
+            number, unit = self._read(unit, impedance, **match.groupdict(default="0"))
         elif match := _NON_DECIMAL.fullmatch(text):
             number = _read_non_decimal(match[1], match[2])
         elif text.startswith("("):
-            number = calculate(text, lambda name: self._find_term(name, unit))
+            number = calculate(text, lambda name: self._find_term(name, unit, impedance))
         elif text == "NAN" and self.allow_nan:
             return math.nan
         else:
             value = self._named_value(text)
             return value if math.isinf(value) else self._check(value, text)
-        return self.convert(number, unit, text)
+        return self.convert(number, unit, text, impedance)
 
-    def convert(self, number: Decimal, unit: str, text: str) -> float:
+    def convert(
+        self, number: Decimal, unit: str, text: str, impedance: float | None = None
+    ) -> float:
         """Convert a number of the client from this unit into the own one, and check the limits."""
         own_unit = normalize_unit(self.unit)
         infinity = math.copysign(math.inf, number)
@@ -134,7 +140,7 @@ class Number:
         if unit == own_unit:
             return self._check(float(number), text)
         try:
-            value = float(convert(number, unit, own_unit))
+            value = float(convert(number, unit, own_unit, impedance))
         except ArithmeticError:
             raise ScpiError(-222, text) from None
         for limit in (self.minimum, self.maximum):
@@ -151,7 +157,13 @@ class Number:
         return value
 
     def _read(
-        self, unit: str, sign: str, mantissa: str, exponent: str, suffix: str
+        self,
+        unit: str,
+        impedance: float | None,
+        sign: str,
+        mantissa: str,
+        exponent: str,
+        suffix: str,
     ) -> tuple[Decimal, str]:
         """Return the number and its unit. The given one applies if there is no suffix."""
         # Without the leading zeros, because int() and some versions of Decimal refuse long numbers
@@ -167,7 +179,7 @@ class Number:
         number = Decimal(f"{sign}{digits}E{shift}")
         suffix = normalize_unit(suffix)
         if not self.is_difference:
-            for related_unit in find_related_units(unit):
+            for related_unit in find_related_units(unit, impedance):
                 if _split_suffix(suffix, related_unit) is not None:
                     unit = related_unit
                     break
@@ -180,14 +192,14 @@ class Number:
             raise ScpiError(-108, name)
         return value
 
-    def _find_term(self, name: str, unit: str) -> Decimal:
+    def _find_term(self, name: str, unit: str, impedance: float | None) -> Decimal:
         """Return the value of MINimum, MAXimum or DEFault in this unit, for a calculation."""
         value = self._find_name(name)
         if value is None:
             raise ScpiError(-171, name)
         number = Decimal(str(value))
         own_unit = normalize_unit(self.unit)
-        return number if unit == own_unit else convert(number, own_unit, unit)
+        return number if unit == own_unit else convert(number, own_unit, unit, impedance)
 
     def _find_name(self, text: str) -> float | None:
         names = {

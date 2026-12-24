@@ -376,6 +376,9 @@ async def measure_power(context):
 The library converts the answer to `SOURce:POWer?` itself if there is a `SOURce:POWer` with a `Number("W")`.
 `add_local_unit_command("SOURce:POWer", "DBM")` adds `SOURce:POWer:UNIT` for only this part of the instrument.
 
+With `Instrument(identity, impedance=50)`, clients can also write a power as a voltage, such as `SOUR:POW 5 V`,
+and a voltage as a power. The program can change `instrument.impedance` later.
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 

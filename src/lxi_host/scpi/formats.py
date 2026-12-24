@@ -147,17 +147,27 @@ class Numbers:
     def syntax(self) -> str:
         return "<numeric_value>{,<numeric_value>}"
 
-    def parse(self, text: str, unit: str | None = None) -> list[float]:
-        return [Number(self.unit, self.minimum, self.maximum).parse(text, unit)]
+    def parse(
+        self, text: str, unit: str | None = None, impedance: float | None = None
+    ) -> list[float]:
+        return [Number(self.unit, self.minimum, self.maximum).parse(text, unit, impedance)]
 
-    def parse_all(self, texts: list[str], number_format: NumberFormat, unit: str) -> list[float]:
+    def parse_all(
+        self,
+        texts: list[str],
+        number_format: NumberFormat,
+        unit: str,
+        impedance: float | None = None,
+    ) -> list[float]:
         """Return the numbers. The unit is the one of a number without a unit."""
         if len(texts) > 1 or not re.match("#[0-9]", texts[0]):
-            return [number for text in texts for number in self.parse(text, unit)]
+            return [number for text in texts for number in self.parse(text, unit, impedance)]
         numbers = number_format.decode(Block().parse(texts[0]))
         if unit != normalize_unit(self.unit):
             item = Number(self.unit, self.minimum, self.maximum)
-            return [item.convert(Decimal(number), unit, str(number)) for number in numbers]
+            return [
+                item.convert(Decimal(number), unit, str(number), impedance) for number in numbers
+            ]
         minimum = -LIMIT if self.minimum is None else self.minimum
         maximum = LIMIT if self.maximum is None else self.maximum
         for number in numbers:

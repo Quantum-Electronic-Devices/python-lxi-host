@@ -1,6 +1,7 @@
 """An instrument and the commands it understands."""
 
 import inspect
+import math
 import re
 import weakref
 from collections.abc import Awaitable, Callable, MutableMapping, Sequence
@@ -181,7 +182,8 @@ class Command:
         if isinstance(last, Numbers) and len(texts) >= count:
             values = units.parse(self._parameters, texts[: count - 1])
             unit = units.find(last.unit)
-            return [*values, last.parse_all(texts[count - 1 :], number_format, unit)]
+            numbers = last.parse_all(texts[count - 1 :], number_format, unit, units.impedance)
+            return [*values, numbers]
         if len(texts) > count:
             raise ScpiError(-108, texts[count])
         return units.parse(self._parameters, texts)
@@ -190,8 +192,11 @@ class Command:
 class Instrument:
     """The commands of one instrument. All its clients share it, each through its own Session."""
 
-    def __init__(self, identity: Identity) -> None:
+    def __init__(self, identity: Identity, *, impedance: float | None = None) -> None:
         self.identity = identity
+        self._impedance = impedance
+        if impedance is not None:
+            self.impedance = impedance
         self.operation = Conditions()
         """What the instrument is doing, for STATus:OPERation. See the class Operation."""
         self.questionable = Conditions()
@@ -217,6 +222,22 @@ class Instrument:
         """The units of the clients that have not chosen others. See add_unit_commands()."""
         self.local_units: list[LocalUnit] = []
         """See add_local_unit_command()."""
+
+    @property
+    def impedance(self) -> float | None:
+        """The impedance in ohm. With it, clients can write a power in V, and a voltage in W.
+
+        The voltage is the effective one. The program can change the impedance at any time, for
+        example with a command for OUTPut:IMPedance. But if there was none, call
+        add_unit_commands() afterwards, so that clients can choose these units there too.
+        """
+        return self._impedance
+
+    @impedance.setter
+    def impedance(self, impedance: float) -> None:
+        if not 0 < impedance < math.inf:
+            raise ValueError("the impedance must be a positive number")
+        self._impedance = impedance
 
     def command(
         self,

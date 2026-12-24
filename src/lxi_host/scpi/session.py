@@ -82,7 +82,7 @@ class Session:
         if self.instrument.lock_owner not in (None, self.status) and not command.ignores_lock:
             raise ScpiError(-203, "another client has locked the instrument")
         self.instrument.check_access(command, self.status)
-        units = self.units.find_part(unit.header)
+        units = self.units.find_part(unit.header, self.instrument.impedance)
         if command.is_query and unit.parameters and not command.parameters:
             limits = self.instrument.find_limits(unit.header, unit.parameters)
             setting = self.instrument.find_setting(unit.header)
