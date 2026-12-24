@@ -281,6 +281,42 @@ def test_ipv6_addresses():
     run(scenario())
 
 
+def test_lost_answer_does_not_free_the_hostname(monkeypatch):
+    class LossyFilter(_LocalFilter):
+        has_lost = False
+
+        def datagram_received(self, data, addr):
+            is_answer = data[2] & 0x80
+            if is_answer and not self.has_lost:
+                self.has_lost = True
+                lost.append(data)
+            else:
+                super().datagram_received(data, addr)
+
+    lost = []
+    monkeypatch.setattr("lxi_host.discovery._LocalFilter", LossyFilter)
+
+    async def scenario():
+        first = announcement("LXI test Q", "lxi-test-q")
+        second = Announcement(
+            "LXI test R",
+            "lxi-test-q",
+            ["192.0.2.2"],
+            SERVICES,
+            ["127.0.0.3"],
+            only_local_clients=True,
+        )
+        try:
+            await first.start()
+            await second.start()
+            assert lost
+            assert (first.hostname, second.hostname) == ("lxi-test-q", "lxi-test-q-2")
+        finally:
+            await asyncio.gather(first.close(), second.close())
+
+    run(scenario())
+
+
 @pytest.mark.parametrize(
     ("addresses", "version"),
     [

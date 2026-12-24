@@ -14,6 +14,7 @@ import ifaddr
 from zeroconf import (  # type: ignore[attr-defined]  # AddressResolver is missing in __all__
     AddressResolver,
     DNSAddress,
+    DNSQuestionType,
     DNSService,
     InterfaceChoice,
     IPVersion,
@@ -25,7 +26,9 @@ from zeroconf.asyncio import AsyncZeroconf
 
 _MAX_LABEL_BYTES = 63
 _MAX_ENTRY_BYTES = 255
-_LOOKUP_TIMEOUT_MS = 750
+# RFC 6762, chapter 8.1, asks three times for a name, because a packet can get lost
+_LOOKUPS = 3
+_LOOKUP_TIMEOUT_MS = 250
 _IPV4_SIZE = 4
 # How long a device that gives up its name needs to say so
 _GOODBYE_TIME = 0.5
@@ -236,7 +239,12 @@ class Announcement:
         while True:
             self.hostname = _numbered(self._wanted_hostname, self._hostname_number)
             resolver = AddressResolver(f"{self.hostname}.local.")
-            await resolver.async_request(zeroconf.zeroconf, _LOOKUP_TIMEOUT_MS)
+            for _ in range(_LOOKUPS):
+                # An answer to everyone can take a second, because the last one was not long ago
+                if await resolver.async_request(
+                    zeroconf.zeroconf, _LOOKUP_TIMEOUT_MS, DNSQuestionType.QU
+                ):
+                    break
             # The operating system may already announce the hostname of this computer
             if self._addresses.issuperset(resolver.addresses_by_version(IPVersion.All)):
                 return
