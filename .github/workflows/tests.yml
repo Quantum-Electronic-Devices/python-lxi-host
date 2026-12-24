@@ -154,7 +154,10 @@ jobs:
           --known-faults /conformance/known-faults.txt "${ADDRESS}"
     - name: Show the messages of the device
       if: ${{ failure() }}
-      run: cat "${RUNNER_TEMP}/device.log"
+      run: |
+        cat "${RUNNER_TEMP}/device.log"
+        # Another program can hold the ports that the device needs
+        sudo ss --tcp --all --numeric --processes 'sport = :80 or sport = :443'
 
   # The one status check to require before a merge. It sums up the jobs in `needs`, so the rules of the repository
   # don't change with the Python versions. A new job that must pass only has to be added there.
