@@ -67,6 +67,10 @@ class Parameter(Protocol):
     def optional(self) -> bool:
         """Whether the client can leave it out."""
 
+    @property
+    def syntax(self) -> str:
+        """How the parameter is described to clients, such as <numeric_value> or ON|OFF."""
+
     def parse(self, text: str) -> Any:
         """Return the value, or raise a ScpiError if the text is not valid."""
 
@@ -100,6 +104,10 @@ class Number:
     optional: bool = False
     allow_nan: bool = False
     step: "Step | None" = None
+
+    @property
+    def syntax(self) -> str:
+        return "<numeric_value>"
 
     def parse(self, text: str) -> float:
         text = text.upper()
@@ -210,6 +218,10 @@ class Boolean:
 
     optional: bool = False
 
+    @property
+    def syntax(self) -> str:
+        return "<Boolean>"
+
     def parse(self, text: str) -> bool:
         if text.upper() in ("ON", "OFF"):
             return text.upper() == "ON"
@@ -238,6 +250,10 @@ class Choice:
                     raise ValueError(f"{word} and {self._words[form]} are both written {form}")
                 self._words[form] = Word(word)
 
+    @property
+    def syntax(self) -> str:
+        return "|".join(dict.fromkeys(self._words.values()))
+
     def parse(self, text: str) -> Word:
         if text.upper() not in self._words:
             raise ScpiError(-141 if _CHARACTER_DATA.fullmatch(text) else -104, text)
@@ -249,6 +265,10 @@ class Text:
     """A string in single or double quotes."""
 
     optional: bool = False
+
+    @property
+    def syntax(self) -> str:
+        return "<string>"
 
     def parse(self, text: str) -> str:
         if not _STRING.fullmatch(text):
@@ -262,6 +282,10 @@ class Block:
     """Binary data such as #15Hello. The value is of the type bytes."""
 
     optional: bool = False
+
+    @property
+    def syntax(self) -> str:
+        return "<block>"
 
     def parse(self, text: str) -> bytes:
         if not re.match("#[0-9]", text):
@@ -279,6 +303,11 @@ class ArbitraryText(str):
 
     The client can't tell where it ends, so it has to be the last answer of a message.
     """
+
+
+def quote(text: str) -> str:
+    """Return the text as a string in double quotes, for the answer of a query."""
+    return '"' + text.replace('"', '""') + '"'
 
 
 def format_value(value: Any) -> str:

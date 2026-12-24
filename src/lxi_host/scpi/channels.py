@@ -49,6 +49,10 @@ class ChannelList:
         """The lists by the names that clients gave them. They don't contain names themselves."""
         self._module_names: dict[str, int] = {}
 
+    @property
+    def syntax(self) -> str:
+        return "<channel_list>"
+
     def parse(self, text: str) -> list[int] | list[tuple[int, ...]]:
         if not text.startswith("("):
             raise ScpiError(-104, text)
@@ -169,6 +173,10 @@ class _Name:
     """The name of a path or module. Upper and lower case are the same."""
 
     optional = False
+
+    @property
+    def syntax(self) -> str:
+        return "<name>"
 
     def parse(self, text: str) -> str:
         if not _NAME.fullmatch(text):

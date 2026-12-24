@@ -9,6 +9,7 @@ from typing import Any, override
 
 from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat, Numbers
+from .help import add_help_commands
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
 from .status import Conditions, Status, add_status_commands
 from .steps import add_step_commands
@@ -98,6 +99,7 @@ class Command:
         end = "?" if self.is_query else ""
         if _COMMON_PATTERN.fullmatch(pattern):
             self.spellings = {pattern}
+            self.suffix_count = 0
             self._regex = re.compile(re.escape(pattern))
             return
         if not _PATTERN.fullmatch(pattern):
@@ -112,6 +114,7 @@ class Command:
         self.spellings = {"".join(node) + end for node in product(*nodes)}
         if end in self.spellings:
             raise ValueError(f"{pattern!r} needs a part that is not optional")
+        self.suffix_count = pattern.count("#")
         self._regex = re.compile(regex + re.escape(end), re.ASCII)
 
     def match(self, header: str) -> tuple[int, ...] | None:
@@ -122,6 +125,25 @@ class Command:
     @property
     def parameters(self) -> tuple[Parameter, ...]:
         return self._parameters
+
+    @property
+    def syntax(self) -> str:
+        """The parameters as they are written in the SCPI standard, such as <string>[,ON|OFF]."""
+        text = ""
+        for index, parameter in enumerate(self._parameters):
+            text += "[" * parameter.optional + "," * (index > 0) + parameter.syntax
+        return text + "]" * (len(self._parameters) - self._required)
+
+    def format_header(self, suffixes: list[str]) -> str:
+        """Return the complete header, such as :OUTPut1[:STATe], with these numeric suffixes."""
+        if self.pattern.startswith("*"):
+            return self.pattern
+        numbers = iter(suffixes)
+        header = ""
+        for bracket, mnemonic, number in _NODE.findall(self.pattern):
+            node = f":{mnemonic}{next(numbers) if number else ''}"
+            header += f"[{node}]" if bracket else node
+        return header + "?" * self.is_query
 
     def parse(self, texts: list[str], number_format: NumberFormat) -> list[Any]:
         """Return the values of the parameters. Optional ones that are missing are left out."""
@@ -155,6 +177,7 @@ class Instrument:
         self.command("*IDN?")(_identify)
         add_system_commands(self)
         add_status_commands(self)
+        add_help_commands(self)
 
     def command(
         self, pattern: str, *parameters: Parameter, background: bool = False
@@ -193,6 +216,11 @@ class Instrument:
             return handler
 
         return register
+
+    @property
+    def commands(self) -> list[Command]:
+        """All commands that clients can use."""
+        return self._commands.copy()
 
     def find(self, header: str) -> tuple[Command, tuple[int, ...]]:
         """Return the command for a complete header, and its numeric suffixes."""
