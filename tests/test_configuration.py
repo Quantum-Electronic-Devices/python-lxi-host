@@ -203,6 +203,16 @@ def test_not_valid(xml, message):
         (interface('<HTTPS port="0"/>'), "a port from 1 to 65535"),
         (interface('<HTTPS port="65536"/>'), "a port from 1 to 65535"),
         ('<!DOCTYPE a [<!ENTITY b "c">]>' + common(), "a document type is not allowed"),
+        *(
+            (
+                common(
+                    "<Interface/><ClientAuthentication>"
+                    f'<ClientCredential user="{user}"/></ClientAuthentication>'
+                ),
+                "A user name has 1 to 255 bytes",
+            )
+            for user in ("", "a" * 256, "ä" * 128)
+        ),
     ],
 )
 def test_refused(xml, message):
@@ -237,3 +247,12 @@ def test_refused(xml, message):
 def test_unsecure_settings(settings, is_unsecure):
     interface = Interface(**{"other_unsecure_protocols_enabled": False, **settings})
     assert interface.has_unsecure_settings() is is_unsecure
+
+
+@pytest.mark.parametrize("user", ["a", "a" * 255, "alice@example.com", "domain\\alice"])
+def test_user_names(user):
+    users = ClientAuthentication(credentials=(ClientCredential(user),))
+    configuration = CommonConfiguration(
+        True, interfaces=(Interface(),), client_authentication=users
+    )
+    assert CommonConfiguration.from_xml(configuration.to_xml()) == configuration

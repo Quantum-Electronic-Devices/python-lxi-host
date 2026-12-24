@@ -61,6 +61,9 @@ def _parse_operation(text: str) -> str:
 
 _OPERATION: Kind[str] = Kind(_parse_operation, str)
 
+# The limit of IVI-6.5 for the login with HiSLIP
+_MAX_USER_BYTES = 255
+
 
 class IPv4(Element):
     """The settings of IPv4. None stands for a value that is not in the document."""
@@ -292,6 +295,11 @@ class ClientCredential(Element):
     api_access: bool | None = attribute("APIAccess", BOOLEAN, default=None)
     """Whether the user can use the LXI API. None means that this does not change."""
     passwords: Sequence[Password] = children("Password", Password, default=())
+
+    @override
+    def check(self) -> None:
+        if self.user is not None and not 0 < len(self.user.encode()) <= _MAX_USER_BYTES:
+            raise DocumentError(f"A user name has 1 to {_MAX_USER_BYTES} bytes")
 
 
 class ClientAuthentication(Element):
