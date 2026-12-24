@@ -220,6 +220,48 @@ def test_two_addresses_in_an_ipv6_network():
     assert send(network, IPV6_FORM | form)[0] == 303
 
 
+def test_disabled_ip_versions():
+    ipv6 = replace(IPV6, is_enabled=True)
+    network = Network(replace(SETTINGS, is_ipv4_enabled=True, ipv6=ipv6))
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert page.count('value="disabled"> Disabled') == 2
+    assert send(network, IPV6_FORM | {"mode": "disabled"})[0] == 303
+    # The device keeps the addresses, but the page doesn't show them
+    dns_servers = ["192.168.1.1", "fd00::1"]
+    expected = replace(network.applied[-1], is_ipv4_enabled=True, dns_servers=dns_servers)
+    assert expected == replace(SETTINGS, is_ipv4_enabled=True, ipv6=ipv6, dns_servers=dns_servers)
+    assert network.settings.is_ipv4_enabled is False
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert 'name="mode" value="disabled" checked' in page
+    assert [values(page)[name] for name in ("ip_address", "subnet_mask", "gateway")] == [""] * 3
+    assert values(page)["ipv6_address"] == "fd00::2"
+
+    assert send(network, IPV6_FORM | {"ipv6_mode": "disabled"})[0] == 303
+    assert network.settings.is_ipv4_enabled is True
+    assert network.settings.ipv6 == replace(ipv6, is_enabled=False)
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert 'name="ipv6_mode" value="disabled" checked' in page
+    assert [values(page)[name] for name in ("ipv6_address", "ipv6_gateway")] == ["", ""]
+    assert send(network, IPV6_FORM)[0] == 303
+    assert network.settings.ipv6 == ipv6
+
+
+@pytest.mark.parametrize("ipv6", [None, replace(IPV6, is_enabled=True)])
+def test_one_ip_version_is_needed(ipv6):
+    network = Network(replace(SETTINGS, is_ipv4_enabled=True, ipv6=ipv6))
+    status, _, body = send(network, IPV6_FORM | {"mode": "disabled", "ipv6_mode": "disabled"})
+    assert (status, network.applied) == (400, [])
+    assert "IPv4 and IPv6 can't both be disabled." in unescape(body.decode())
+
+
+def test_ip_version_that_can_not_be_disabled():
+    network = Network(replace(SETTINGS, ipv6=IPV6))
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert "Disabled" not in page
+    assert send(network, IPV6_FORM | {"mode": "disabled"})[0] == 400
+    assert send(network, IPV6_FORM | {"ipv6_mode": "disabled"})[0] == 400
+
+
 def test_mdns_setting():
     network = Network(replace(SETTINGS, is_mdns_enabled=True))
     assert 'name="mdns" value="on" checked' in str(
