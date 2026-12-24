@@ -5,7 +5,8 @@ This uses mDNS and DNS-SD (LXI Device Specification 1.6.2, chapter 10).
 
 import asyncio
 import ipaddress
-from collections.abc import Mapping, Sequence
+import logging
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast, override
 
@@ -17,6 +18,7 @@ from zeroconf import (  # type: ignore[attr-defined]  # AddressResolver is missi
     InterfaceChoice,
     IPVersion,
     NonUniqueNameException,
+    RecordUpdateListener,
     ServiceInfo,
 )
 from zeroconf.asyncio import AsyncZeroconf
@@ -27,6 +29,8 @@ _LOOKUP_TIMEOUT_MS = 750
 _IPV4_SIZE = 4
 # How long a device that gives up its name needs to say so
 _GOODBYE_TIME = 0.5
+
+_logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -62,10 +66,11 @@ def identity_entries(
 class Announcement:
     """Announces the services of one device under one service name and one hostname.
 
-    If another device already uses a name, a number is appended. The attributes service_name and
-    hostname hold the names in use after start(). LXI wants them to be stored and used again after
-    a restart, which is left to the caller. After the network cable was plugged in again, call
-    close() and then start(), because another device may have taken the names in the meantime.
+    If another device already uses a name, or starts to use it later, a number is appended. The
+    attributes service_name and hostname hold the names in use after start(). LXI wants them to be
+    stored and used again after a restart, which is left to the caller. After the network cable was
+    plugged in again, call close() and then start(), because another device may have taken the names
+    in the meantime.
     """
 
     def __init__(
@@ -97,6 +102,8 @@ class Announcement:
         self._only_local_clients = only_local_clients
         self._zeroconf: AsyncZeroconf | None = None
         self._infos: list[ServiceInfo] = []
+        self._hostname_number = self._service_number = 1
+        self._watcher: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         """Find free names and announce the services."""
@@ -104,16 +111,22 @@ class Announcement:
             raise RuntimeError("The services are already announced")
         zeroconf = AsyncZeroconf(self._interfaces, ip_version=self._ip_version)
         self._zeroconf = zeroconf
+        self._hostname_number = self._service_number = 1
         try:
             if self._only_local_clients:
                 await _ignore_remote_clients(zeroconf)
             await self._claim_names(zeroconf)
+            self._watcher = asyncio.create_task(self._watch_names(zeroconf))
         except BaseException:
             await self.close()
             raise
 
     async def close(self) -> None:
         """Tell the network that the services are gone."""
+        watcher, self._watcher = self._watcher, None
+        if watcher is not None:
+            watcher.cancel()
+            await asyncio.wait([watcher])
         zeroconf, self._zeroconf = self._zeroconf, None
         if zeroconf is not None:
             await zeroconf.async_unregister_all_services()
@@ -130,10 +143,9 @@ class Announcement:
         return IPVersion.V6Only if _IPV4_SIZE not in sizes else IPVersion.All
 
     async def _claim_names(self, zeroconf: AsyncZeroconf) -> None:
-        hostname_number = service_number = 1
         while True:
-            hostname_number = await self._claim_hostname(zeroconf, hostname_number)
-            service_number = await self._claim_service_name(zeroconf, service_number)
+            await self._claim_hostname(zeroconf)
+            await self._claim_service_name(zeroconf)
             # A device that has started at the same moment did not see these names either
             keeps_hostname = self._keeps_hostname(zeroconf)
             keeps_service_name = self._keeps_service_name(zeroconf)
@@ -148,8 +160,43 @@ class Announcement:
                 return
             await zeroconf.async_unregister_all_services()
             if keeps_hostname is False:
-                hostname_number += 1
-            service_number += 1
+                self._hostname_number += 1
+            self._service_number += 1
+
+    async def _watch_names(self, zeroconf: AsyncZeroconf) -> None:
+        """Change the names when another device uses them too (RFC 6762, chapter 9).
+
+        That device may have come from another network, so it did not see these names either.
+        """
+        has_news = asyncio.Event()
+        zeroconf.zeroconf.async_add_listener(_Listener(has_news.set), None)
+        while True:
+            try:
+                await self._resolve_conflict(zeroconf)
+            except Exception:
+                _logger.exception("The device could not change its names")
+            await has_news.wait()
+            has_news.clear()
+
+    async def _resolve_conflict(self, zeroconf: AsyncZeroconf) -> None:
+        has_hostname_conflict = self._keeps_hostname(zeroconf) is not None
+        if not has_hostname_conflict and self._keeps_service_name(zeroconf) is None:
+            return
+        old_names = self.service_name, self.hostname
+        # A goodbye would also remove the services of the other device
+        shared = [info for info in self._infos if self._get_other_servers(zeroconf, info)]
+        zeroconf.zeroconf.registry.async_remove(shared)
+        await zeroconf.async_unregister_all_services()
+        if has_hostname_conflict:
+            self._hostname_number += 1
+        self._service_number += 1
+        await self._claim_names(zeroconf)
+        _logger.warning(
+            "Another device uses the names %r and %r. The new ones are %r and %r",
+            *old_names,
+            self.service_name,
+            self.hostname,
+        )
 
     def _keeps_hostname(self, zeroconf: AsyncZeroconf) -> bool | None:
         """Compare the addresses of all devices with this hostname. None if there is no other.
@@ -172,28 +219,33 @@ class Announcement:
         """Compare the hostnames of all devices with this service name, like the addresses."""
         own_server = f"{self.hostname}.local.".lower()
         others = {
-            record.server.lower()
-            for info in self._infos
-            for record in zeroconf.zeroconf.cache.entries_with_name(info.name)
-            if isinstance(record, DNSService)
-        } - {own_server}
+            server for info in self._infos for server in self._get_other_servers(zeroconf, info)
+        }
         return own_server > max(others) if others else None
 
-    async def _claim_hostname(self, zeroconf: AsyncZeroconf, number: int) -> int:
-        """Find a free hostname, starting with this number. Return the number that is free."""
+    def _get_other_servers(self, zeroconf: AsyncZeroconf, info: ServiceInfo) -> set[str]:
+        """Return the hostnames of the other devices with this service."""
+        return {
+            record.server.lower()
+            for record in zeroconf.zeroconf.cache.entries_with_name(info.name)
+            if isinstance(record, DNSService)
+        } - {f"{self.hostname}.local.".lower()}
+
+    async def _claim_hostname(self, zeroconf: AsyncZeroconf) -> None:
+        """Find a free hostname, starting with the current number."""
         while True:
-            self.hostname = _numbered(self._wanted_hostname, number)
+            self.hostname = _numbered(self._wanted_hostname, self._hostname_number)
             resolver = AddressResolver(f"{self.hostname}.local.")
             await resolver.async_request(zeroconf.zeroconf, _LOOKUP_TIMEOUT_MS)
             # The operating system may already announce the hostname of this computer
             if self._addresses.issuperset(resolver.addresses_by_version(IPVersion.All)):
-                return number
-            number += 1
+                return
+            self._hostname_number += 1
 
-    async def _claim_service_name(self, zeroconf: AsyncZeroconf, number: int) -> int:
+    async def _claim_service_name(self, zeroconf: AsyncZeroconf) -> None:
         """Announce the services under the first free name, like _claim_hostname()."""
         while True:
-            self.service_name = _numbered(self._wanted_service_name, number)
+            self.service_name = _numbered(self._wanted_service_name, self._service_number)
             # All services need the same name, so a conflict of one renames all of them
             self._infos = [self._describe(service) for service in self._services]
             results = await asyncio.gather(
@@ -205,12 +257,12 @@ class Announcement:
                 await asyncio.gather(
                     *(result for result in results if not isinstance(result, BaseException))
                 )
-                return number
+                return
             for error in errors:
                 if not isinstance(error, NonUniqueNameException):
                     raise error
             await zeroconf.async_unregister_all_services()
-            number += 1
+            self._service_number += 1
 
     def _describe(self, service: Service) -> ServiceInfo:
         return ServiceInfo(
@@ -225,6 +277,21 @@ class Announcement:
 
 def _address_order(address: bytes) -> tuple[int, bytes]:
     return len(address), address
+
+
+class _Listener(RecordUpdateListener):
+    """Calls a function after each packet with news from the network."""
+
+    def __init__(self, on_news: Callable[[], None]) -> None:
+        self._on_news = on_news
+
+    @override
+    def async_update_records(self, *_: Any) -> None:
+        """The cache does not have the records yet."""
+
+    @override
+    def async_update_records_complete(self) -> None:
+        self._on_news()
 
 
 class _LocalFilter(asyncio.DatagramProtocol):

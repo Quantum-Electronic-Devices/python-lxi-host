@@ -1,10 +1,11 @@
 import asyncio
+import logging
 import sys
 from types import SimpleNamespace
 
 import ifaddr
 import pytest
-from zeroconf import InterfaceChoice, IPVersion
+from zeroconf import InterfaceChoice, IPVersion, ServiceInfo
 from zeroconf.asyncio import AsyncServiceInfo, AsyncZeroconf
 
 from lxi_host.discovery import Announcement, Service, _LocalFilter, identity_entries
@@ -173,6 +174,94 @@ def test_devices_that_start_at_the_same_moment(hostnames, monkeypatch):
             await asyncio.gather(first.close(), second.close())
 
     run(scenario())
+
+
+async def start_careless_device(service_name, hostname):
+    """Announce a service without a look at the names that are in use, and never give them up."""
+    zeroconf = AsyncZeroconf(["127.0.0.9"], ip_version=IPVersion.V4Only)
+    info = ServiceInfo(
+        "_http._tcp.local.",
+        f"{service_name}._http._tcp.local.",
+        port=80,
+        server=f"{hostname}.local.",
+        addresses=[bytes([192, 0, 2, 9])],
+    )
+    await (await zeroconf.async_register_service(info, cooperating_responders=True))
+    return zeroconf
+
+
+class NextMessage(logging.Handler):
+    """Waits until the library logs something."""
+
+    def __init__(self):
+        super().__init__()
+        self._is_logged = asyncio.Event()
+
+    async def __aenter__(self):
+        logging.getLogger("lxi_host").addHandler(self)
+
+    async def __aexit__(self, *_):
+        await self._is_logged.wait()
+        logging.getLogger("lxi_host").removeHandler(self)
+
+    def emit(self, record):
+        self._is_logged.set()
+
+
+@pytest.mark.parametrize(
+    ("names", "hostname"),
+    [
+        (("LXI test N", "lxi-test-n"), "lxi-test-n-2"),
+        (("LXI test N", "lxi-test-other"), "lxi-test-n"),
+        (("LXI test other", "lxi-test-n"), "lxi-test-n-2"),
+    ],
+)
+def test_another_device_takes_the_names_later(names, hostname, caplog):
+    async def scenario():
+        device = announcement("LXI test N", "lxi-test-n")
+        await device.start()
+        async with NextMessage():
+            other = await start_careless_device(*names)
+        try:
+            assert (device.service_name, device.hostname) == ("LXI test N-2", hostname)
+            for service_type in ("_lxi._tcp", "_http._tcp"):
+                info = await look_up("LXI test N-2", service_type)
+                assert info.server == f"{hostname}.local."
+                assert info.parsed_addresses() == ["192.0.2.1"]
+            # Nothing is left of the old name, except for the other device
+            assert await look_up("LXI test N", "_lxi._tcp") is None
+            info = await look_up(names[0], "_http._tcp")
+            assert info.parsed_addresses() == ["192.0.2.9"]
+        finally:
+            await other.async_unregister_all_services()
+            await other.async_close()
+            await device.close()
+
+    run(scenario())
+    assert "Another device uses the names 'LXI test N' and 'lxi-test-n'" in caplog.text
+
+
+def test_error_while_changing_the_names(monkeypatch, caplog):
+    async def scenario():
+        device = announcement("LXI test P", "lxi-test-p")
+        await device.start()
+        register = AsyncZeroconf.async_register_service
+        calls = []
+
+        async def fail_once(self, info, **options):
+            if not options and not calls:
+                calls.append(info)
+                raise OSError("No network")
+            return await register(self, info, **options)
+
+        monkeypatch.setattr(AsyncZeroconf, "async_register_service", fail_once)
+        async with NextMessage():
+            other = await start_careless_device("LXI test P", "lxi-test-p")
+        await other.async_close()
+        await device.close()
+
+    run(scenario())
+    assert "could not change its names" in caplog.text
 
 
 def test_ipv6_addresses():
