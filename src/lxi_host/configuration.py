@@ -63,17 +63,22 @@ _OPERATION: Kind[str] = Kind(_parse_operation, str)
 
 
 class IPv4(Element):
+    """The settings of IPv4. None stands for a value that is not in the document."""
+
     has_extensions = True
 
     enabled: bool = attribute("enabled", BOOLEAN, default=True)
     auto_ip_enabled: bool | None = attribute("autoIPEnabled", BOOLEAN, default=None)
     dhcp_enabled: bool | None = attribute("DHCPEnabled", BOOLEAN, default=None)
-    mdns_enabled: bool = attribute("mDNSEnabled", BOOLEAN, default=True)
-    dynamic_dns_enabled: bool = attribute("dynamicDNSEnabled", BOOLEAN, default=True)
-    ping_enabled: bool = attribute("pingEnabled", BOOLEAN, default=True)
+    mdns_enabled: bool | None = attribute("mDNSEnabled", BOOLEAN, default=None)
+    dynamic_dns_enabled: bool | None = attribute("dynamicDNSEnabled", BOOLEAN, default=None)
+    """None if the device has no dynamic DNS."""
+    ping_enabled: bool | None = attribute("pingEnabled", BOOLEAN, default=None)
 
 
 class IPv6(Element):
+    """The settings of IPv6. None stands for a value that is not in the document."""
+
     has_extensions = True
 
     enabled: bool = attribute("enabled", BOOLEAN, default=True)
@@ -81,9 +86,10 @@ class IPv6(Element):
     router_advertisement_enabled: bool = attribute("RAEnabled", BOOLEAN, default=True)
     static_address_enabled: bool = attribute("staticAddressEnabled", BOOLEAN, default=True)
     privacy_mode_enabled: bool = attribute("privacyModeEnabled", BOOLEAN, default=True)
-    mdns_enabled: bool = attribute("mDNSEnabled", BOOLEAN, default=True)
-    dynamic_dns_enabled: bool = attribute("dynamicDNSEnabled", BOOLEAN, default=True)
-    ping_enabled: bool = attribute("pingEnabled", BOOLEAN, default=True)
+    mdns_enabled: bool | None = attribute("mDNSEnabled", BOOLEAN, default=None)
+    dynamic_dns_enabled: bool | None = attribute("dynamicDNSEnabled", BOOLEAN, default=None)
+    """None if the device has no dynamic DNS."""
+    ping_enabled: bool | None = attribute("pingEnabled", BOOLEAN, default=None)
 
 
 class Network(Element):
