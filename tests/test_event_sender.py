@@ -1,12 +1,14 @@
 import asyncio
 import functools
 import socket
+from collections.abc import Callable, Coroutine
+from typing import Never, Protocol, cast
 
 import pytest
 from ports import find_port
 
 from lxi_host.event_log import EventLog
-from lxi_host.events import DataField, EventReceiver, EventSender, sender
+from lxi_host.events import DataField, EventMessage, EventReceiver, EventSender, sender
 from lxi_host.events._multicast import Interface, open_sender
 from lxi_host.events.destinations import Destination, parse_destinations
 
@@ -14,53 +16,57 @@ LOCAL = "127.0.0.1"
 NOW = 1_700_000_000 * 10**9
 
 
-def run(test):
+def run[**P](test: Callable[P, Coroutine[object, object, None]]) -> Callable[P, None]:
     @functools.wraps(test)
-    def run_test(*args, **kwargs):
+    def run_test(*args: P.args, **kwargs: P.kwargs) -> None:
         asyncio.run(test(*args, **kwargs))
 
     return run_test
 
 
+class Call[R](Protocol):
+    def __call__(self, *args: object) -> R: ...
+
+
 class Device:
     """Another device that gets the events, and what it got."""
 
-    def __init__(self, own=None):
+    def __init__(self, own: EventSender | None = None) -> None:
         self.receiver = EventReceiver([LOCAL], find_port(LOCAL), sender=own)
-        self.messages = []
+        self.messages: list[EventMessage] = []
         for name in ("LAN0", "LAN1", "Settling", "Something"):
             self.receiver.on(name, self._record)
 
-    async def __aenter__(self):
+    async def __aenter__(self) -> "Device":
         await self.receiver.start()
         self.port = self.receiver.port
         return self
 
-    async def __aexit__(self, *_):
+    async def __aexit__(self, *_: None) -> None:
         await self.receiver.close()
 
-    async def _record(self, message):
+    async def _record(self, message: EventMessage) -> None:
         self.messages.append(message)
 
-    async def wait(self, count=1):
+    async def wait(self, count: int = 1) -> list[EventMessage]:
         await wait_for(lambda: len(self.messages) >= count)
         return self.messages
 
 
-async def wait_for(condition):
+async def wait_for(condition: Callable[[], bool]) -> None:
     async with asyncio.timeout(5):
         while not condition():  # noqa: ASYNC110
             await asyncio.sleep(0.005)
 
 
-async def connect(events, count=1):
+async def connect(events: EventSender, count: int = 1) -> None:
     await wait_for(
         lambda: sum(c._writer is not None for c in events._connections.values()) == count
     )
 
 
 @run
-async def test_multicast():
+async def test_multicast() -> None:
     log = EventLog()
     async with Device() as device:
         events = EventSender([LOCAL], domain=3, log=log, clock=lambda: NOW)
@@ -79,7 +85,7 @@ async def test_multicast():
 
 
 @run
-async def test_tcp():
+async def test_tcp() -> None:
     async with Device() as device, Device() as other:
         events = EventSender([LOCAL])
         events.set_output("Settling", f"{LOCAL}:{device.port}, {LOCAL}:{other.port}/LAN1")
@@ -96,7 +102,7 @@ async def test_tcp():
 
 
 @run
-async def test_only_one_state():
+async def test_only_one_state() -> None:
     async with Device() as device:
         events = EventSender([LOCAL])
         events.set_output("LAN0", f"ALL:{device.port}", only_state=False)
@@ -110,7 +116,7 @@ async def test_only_one_state():
 
 
 @run
-async def test_own_events_are_ignored():
+async def test_own_events_are_ignored() -> None:
     events = EventSender([LOCAL])
     async with Device(events) as device, Device() as other:
         await events.start()
@@ -122,7 +128,9 @@ async def test_own_events_are_ignored():
 
 
 @run
-async def test_connection_that_is_lost(monkeypatch, caplog):
+async def test_connection_that_is_lost(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     monkeypatch.setattr(sender, "_RETRY_DELAYS", (0.01,))
     caplog.set_level("INFO")
     log = EventLog()
@@ -144,7 +152,7 @@ async def test_connection_that_is_lost(monkeypatch, caplog):
 
 
 @run
-async def test_outputs_that_are_removed():
+async def test_outputs_that_are_removed() -> None:
     async with Device() as device:
         events = EventSender([LOCAL])
         await events.start()
@@ -159,7 +167,7 @@ async def test_outputs_that_are_removed():
 
 
 @run
-async def test_device_that_does_not_read(monkeypatch):
+async def test_device_that_does_not_read(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(sender, "_MAX_UNSENT_BYTES", -1)
     log = EventLog()
     async with Device() as device:
@@ -173,11 +181,11 @@ async def test_device_that_does_not_read(monkeypatch):
 
 
 @run
-async def test_device_that_answers():
+async def test_device_that_answers() -> None:
     """LXI has no answers, but they must not end the connection."""
-    received = asyncio.Queue()
+    received: asyncio.Queue[bytes] = asyncio.Queue()
 
-    async def serve(reader, writer):
+    async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         writer.write(b"something")
         received.put_nowait(await reader.readexactly(4))
         writer.close()
@@ -195,7 +203,7 @@ async def test_device_that_answers():
 
 
 @run
-async def test_event_that_is_too_long():
+async def test_event_that_is_too_long() -> None:
     events = EventSender([LOCAL])
     events.set_output("LAN0")
     with pytest.raises(ValueError, match="does not fit"):
@@ -203,12 +211,17 @@ async def test_event_that_is_too_long():
 
 
 @run
-async def test_network_that_does_not_work(monkeypatch, caplog):
+async def test_network_that_does_not_work(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
     class Broken:
-        def __getattr__(self, _):
-            return lambda *_: (LOCAL, 1)
+        def __getattr__(self, _: str) -> Call[tuple[str, int]]:
+            def answer(*_: object) -> tuple[str, int]:
+                return (LOCAL, 1)
 
-        def sendto(self, *_):
+            return answer
+
+        def sendto(self, *_: object) -> Never:
             raise OSError("network is down")
 
     monkeypatch.setattr(
@@ -224,24 +237,28 @@ async def test_network_that_does_not_work(monkeypatch, caplog):
     await events.close()
 
 
-def test_sockets(monkeypatch, caplog):
+def test_sockets(monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture) -> None:
     class FakeSocket:
-        def __init__(self, *_):
-            self.calls = []
+        def __init__(self, *_: socket.AddressFamily | socket.SocketKind) -> None:
+            self.calls: list[tuple[object, ...]] = []
 
-        def __getattr__(self, name):
-            return lambda *args: self.calls.append((name, *args))
+        def __getattr__(self, name: str) -> Call[None]:
+            def call(*args: object) -> None:
+                self.calls.append((name, *args))
+
+            return call
 
     monkeypatch.setattr(socket, "socket", FakeSocket)
     ((_, sock),) = open_sender([Interface("fe80::1", 3)])
-    assert ("bind", ("fe80::1", 0, 0, 3)) in sock.calls
-    assert ("setsockopt", socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, 3) in sock.calls
+    calls = cast("FakeSocket", sock).calls
+    assert ("bind", ("fe80::1", 0, 0, 3)) in calls
+    assert ("setsockopt", socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, 3) in calls
     monkeypatch.undo()
     assert open_sender([Interface("192.0.2.77", 0)]) == []
     assert "No events over multicast from 192.0.2.77" in caplog.text
 
 
-def test_destinations():
+def test_destinations() -> None:
     assert parse_destinations("ALL, all:5050/LAN1,device.local/x,[fe80::1%eth0]:1/y,/LXI0") == [
         Destination("ALL", 5044, None),
         Destination("all", 5050, "LAN1"),
@@ -273,11 +290,11 @@ def test_destinations():
         "/Ä",
     ],
 )
-def test_destinations_that_are_not_valid(path):
+def test_destinations_that_are_not_valid(path: str) -> None:
     with pytest.raises(ValueError, match="is not a destination|has no valid"):
         parse_destinations(path)
 
 
-def test_destination_without_a_host():
+def test_destination_without_a_host() -> None:
     with pytest.raises(ValueError, match="has no output /LXI0"):
         EventSender().set_output("LAN0", "/LXI0")

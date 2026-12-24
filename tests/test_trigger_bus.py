@@ -11,19 +11,19 @@ OUTPUT = ChannelSettings(is_output=True)
 
 
 class Hardware:
-    def __init__(self):
-        self.settings = {}
-        self.signals = []
+    def __init__(self) -> None:
+        self.settings: dict[int, ChannelSettings] = {}
+        self.signals: list[tuple[int, bool]] = []
 
-    async def configure(self, channel, settings):
+    async def configure(self, channel: int, settings: ChannelSettings) -> None:
         self.settings[channel] = settings
 
-    def drive(self, channel, is_on):
+    def drive(self, channel: int, is_on: bool) -> None:
         self.signals.append((channel, is_on))
 
 
-def test_channels_are_disabled_at_first():
-    async def run():
+def test_channels_are_disabled_at_first() -> None:
+    async def run() -> None:
         hardware = Hardware()
         bus = TriggerBus(hardware)
         await bus.start()
@@ -38,16 +38,16 @@ def test_channels_are_disabled_at_first():
     asyncio.run(run())
 
 
-def test_signals_from_the_bus(caplog):
-    async def run():
+def test_signals_from_the_bus(caplog: pytest.LogCaptureFixture) -> None:
+    async def run() -> None:
         signals = []
         log = EventLog()
         bus = TriggerBus(Hardware(), log=log)
 
-        async def record(is_on):
+        async def record(is_on: bool) -> None:
             signals.append(is_on)
 
-        async def fail(_):
+        async def fail(_: bool) -> None:
             raise RuntimeError("broken")
 
         for channel in (0, 1, 3):
@@ -82,18 +82,18 @@ def test_signals_from_the_bus(caplog):
         (ChannelSettings(is_wired_or=True, has_bias=True), True),
     ],
 )
-def test_drive_mode(settings, is_driven):
+def test_drive_mode(settings: ChannelSettings, is_driven: bool) -> None:
     assert settings.is_driven == is_driven
 
 
 @pytest.mark.parametrize("channel", [-1, 8])
-def test_channel_that_does_not_exist(channel):
+def test_channel_that_does_not_exist(channel: int) -> None:
     with pytest.raises(ValueError, match="channels 0 to 7"):
         TriggerBus(Hardware()).receive(channel, True)
 
 
-def test_events_on_the_bus():
-    async def run():
+def test_events_on_the_bus() -> None:
+    async def run() -> None:
         hardware = Hardware()
         bus = TriggerBus(hardware)
         await bus.configure(7, OUTPUT)

@@ -1,4 +1,5 @@
 from copy import replace
+from typing import TypedDict
 
 import pytest
 
@@ -21,9 +22,19 @@ OCTETS = bytes.fromhex(
 )
 
 
-def test_octets():
+def test_octets() -> None:
     assert MESSAGE.to_bytes() == OCTETS
     assert EventMessage.from_bytes(OCTETS) == MESSAGE
+
+
+class Changes(TypedDict, total=False):
+    name: str
+    domain: int
+    time: int
+    is_true: bool
+    is_error: bool
+    is_acknowledgement: bool
+    is_stateless: bool
 
 
 @pytest.mark.parametrize(
@@ -35,32 +46,32 @@ def test_octets():
         ({"is_stateless": True}, 0b10100),
     ],
 )
-def test_flags(changes, flags):
-    message = EventMessage("LAN0", **changes)
+def test_flags(changes: Changes, flags: int) -> None:
+    message = replace(EventMessage("LAN0"), **changes)
     octets = message.to_bytes()
     assert octets[36:38] == flags.to_bytes(2)
     assert EventMessage.from_bytes(octets) == message
 
 
 @pytest.mark.parametrize("time", [None, 1, (1 << 32) * SECOND, (1 << 48) * SECOND - 1])
-def test_time(time):
+def test_time(time: int | None) -> None:
     message = EventMessage("LAN0", time=time)
     assert EventMessage.from_bytes(message.to_bytes()) == message
 
 
-def test_name_is_cut():
+def test_name_is_cut() -> None:
     message = EventMessage("WaitingForTriggerOfSomething", domain=255)
     received = EventMessage.from_bytes(message.to_bytes())
     assert (received.name, received.domain) == ("WaitingForTrigge", 255)
 
 
-def test_sequence_starts_again():
+def test_sequence_starts_again() -> None:
     octets = EventMessage("LAN0", sequence=1 << 32).to_bytes()
     assert EventMessage.from_bytes(octets).sequence == 0
 
 
 @pytest.mark.parametrize("end", [b"", b"\0"])
-def test_message_without_an_end(end):
+def test_message_without_an_end(end: bytes) -> None:
     """LXI also allows that the fields end with the packet."""
     assert EventMessage.from_bytes(OCTETS[:-2] + end) == MESSAGE
 
@@ -77,7 +88,7 @@ def test_message_without_an_end(end):
         (OCTETS[:38] + b"\0\1", "cut off"),
     ],
 )
-def test_message_that_is_not_valid(octets, text):
+def test_message_that_is_not_valid(octets: bytes, text: str) -> None:
     with pytest.raises(ValueError, match=text):
         EventMessage.from_bytes(octets)
 
@@ -86,12 +97,12 @@ def test_message_that_is_not_valid(octets, text):
     "changes",
     [{"name": "Ä"}, {"domain": 256}, {"domain": -1}, {"time": 0}, {"time": (1 << 48) * SECOND}],
 )
-def test_message_that_can_not_be_sent(changes):
+def test_message_that_can_not_be_sent(changes: Changes) -> None:
     with pytest.raises(ValueError):
         replace(MESSAGE, **changes)
 
 
 @pytest.mark.parametrize(("kind", "data"), [(128, b"1"), (-129, b"1"), (0, b""), (0, bytes(65536))])
-def test_field_that_can_not_be_sent(kind, data):
+def test_field_that_can_not_be_sent(kind: int, data: bytes) -> None:
     with pytest.raises(ValueError):
         DataField(kind, data)
