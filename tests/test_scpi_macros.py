@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Block, Identity, Instrument, Number, Session, Text
 
@@ -26,7 +25,7 @@ def ask(calls):
     add("DATA", Text(), Block())
     add("*RST")
     session = Session(instrument)
-    return lambda message: asyncio.run(session.execute(message))
+    return lambda message: run_shared(session.execute(message))
 
 
 def errors(ask):

@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, LogicalInstruments, Session
 
@@ -24,7 +23,7 @@ def instrument():
 @pytest.fixture
 def ask(instrument):
     session = Session(instrument)
-    return lambda message: asyncio.run(session.execute(message))
+    return lambda message: run_shared(session.execute(message))
 
 
 def errors(ask):
@@ -36,7 +35,7 @@ def test_selection(instrument, ask):
     assert ask("INST ch2;:INST:SEL?;NSEL?;:SEL?") == "CH2;2;2"
     assert ask("INST:NSEL 3;SEL?;:SEL?") == "CH3;3"
     # Other clients are not affected
-    assert asyncio.run(Session(instrument).execute("SEL?")) == "1"
+    assert run_shared(Session(instrument).execute("SEL?")) == "1"
     assert ask("*RST;SEL?") == "1"
 
 
@@ -88,5 +87,5 @@ def test_selection_during_a_lock(instrument, ask):
     """Each client selects for itself, so the lock of another one doesn't matter."""
     instrument.add_lock_commands()
     owner = Session(instrument)
-    asyncio.run(owner.execute("SYST:LOCK:REQ?"))
+    run_shared(owner.execute("SYST:LOCK:REQ?"))
     assert ask("INST CH2;:SEL?;:INST:NSEL 3;:SEL?") == "2;3"

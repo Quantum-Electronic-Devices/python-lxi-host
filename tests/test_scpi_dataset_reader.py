@@ -1,9 +1,9 @@
-import asyncio
 import math
 import struct
 from datetime import datetime
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     DataSet,
@@ -148,7 +148,7 @@ def test_command():
 
     session = Session(instrument)
     text = data_set("#13;)\n")
-    answer = asyncio.run(session.execute(f"TRAC:DATA 'A',{text};:SYST:HELP:SYNT? 'TRAC:DATA'"))
+    answer = run_shared(session.execute(f"TRAC:DATA 'A',{text};:SYST:HELP:SYNT? 'TRAC:DATA'"))
     assert traces == [("A", [59, 41, 10])]
     assert "<string>,<dif_expression>" in answer
 

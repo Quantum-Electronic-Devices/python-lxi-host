@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, Number, Session, Step
 
@@ -24,7 +23,7 @@ class Bench:
 
     def run(self, message):
         session = Session(self.instrument)
-        return asyncio.run(session.execute(message)), session.errors.pop()
+        return run_shared(session.execute(message)), session.errors.pop()
 
 
 @pytest.mark.parametrize(

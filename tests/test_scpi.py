@@ -3,6 +3,7 @@ import math
 from decimal import Decimal
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     Boolean,
@@ -39,7 +40,7 @@ def record(instrument, pattern, *parameters):
 def run(instrument, message, user=None):
     """Send one message. Return the answer and the first error."""
     session = Session(instrument, user)
-    return asyncio.run(session.execute(message)), session.errors.pop()
+    return run_shared(session.execute(message)), session.errors.pop()
 
 
 def error_number(answer_and_error):

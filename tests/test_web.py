@@ -1,9 +1,9 @@
-import asyncio
 import re
 from html import unescape
 
 import pytest
 import xmlschema
+from loops import run_shared
 
 from lxi_host.identification import (
     ExtendedFunction,
@@ -58,7 +58,7 @@ def request(
     async def receive():
         return next(messages)
 
-    asyncio.run(app(scope, receive, send))
+    run_shared(app(scope, receive, send))
     start, body = sent
     headers = {name.decode(): value.decode() for name, value in start["headers"]}
     return start["status"], headers, body["body"]
@@ -183,13 +183,13 @@ def test_lifespan():
     async def send(message):
         sent.append(message["type"])
 
-    asyncio.run(WebApp(device)({"type": "lifespan"}, receive, send))
+    run_shared(WebApp(device)({"type": "lifespan"}, receive, send))
     assert sent == ["lifespan.startup.complete", "lifespan.shutdown.complete"]
 
 
 def test_other_protocols_are_refused():
     with pytest.raises(ValueError, match="websocket"):
-        asyncio.run(WebApp(device)({"type": "websocket"}, None, None))
+        run_shared(WebApp(device)({"type": "websocket"}, None, None))
 
 
 def send_form(app, *parts, path="/lxi", headers=()):

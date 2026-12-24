@@ -1,7 +1,7 @@
-import asyncio
 import time
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, Session, Timer
 
@@ -18,7 +18,7 @@ class Bench:
             pass
 
     def ask(self, message):
-        return asyncio.run(self.session.execute(message))
+        return run_shared(self.session.execute(message))
 
 
 @pytest.fixture

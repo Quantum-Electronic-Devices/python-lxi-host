@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, Session
 from lxi_host.timestamps import TimeSeries, Timestamped, measure
@@ -15,8 +14,8 @@ def test_time_is_when_the_measurement_starts():
         times[0] += 1
         return 1.5
 
-    assert asyncio.run(measure(read_voltage, lambda: times[0])) == Timestamped(1.5, NOW)
-    assert asyncio.run(measure(read_voltage, None)) == Timestamped(1.5, 0)
+    assert run_shared(measure(read_voltage, lambda: times[0])) == Timestamped(1.5, NOW)
+    assert run_shared(measure(read_voltage, None)) == Timestamped(1.5, 0)
 
 
 @pytest.mark.parametrize(("time", "times"), [(NOW, [NOW, NOW + 5, NOW + 10]), (0, [0, 0, 0])])
@@ -40,4 +39,4 @@ def test_answers_of_scpi_commands(answer, text):
     async def measure_voltage(context):
         return answer
 
-    assert asyncio.run(Session(instrument).execute("MEAS:VOLT?")) == text
+    assert run_shared(Session(instrument).execute("MEAS:VOLT?")) == text

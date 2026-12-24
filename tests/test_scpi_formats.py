@@ -1,8 +1,8 @@
-import asyncio
 import math
 import struct
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     Identity,
@@ -35,7 +35,7 @@ class Bench:
         self.session = Session(self.instrument)
 
     def run(self, message):
-        return asyncio.run(self.session.execute(message)), self.session.errors.pop()
+        return run_shared(self.session.execute(message)), self.session.errors.pop()
 
     def ask(self, message):
         answer, error = self.run(message)
@@ -101,7 +101,7 @@ def test_settings_belong_to_one_client(bench):
     other = Session(bench.instrument)
     assert bench.ask("FORM?;:FORM:BORD?") == "ASC,0;NORM"
     assert bench.ask("FORM INT;:FORM:BORD SWAP;:FORM?;:FORM:BORD?") == "INT,16;SWAP"
-    assert asyncio.run(other.execute("FORM?;:FORM:BORD?")) == "ASC,0;NORM"
+    assert run_shared(other.execute("FORM?;:FORM:BORD?")) == "ASC,0;NORM"
 
 
 @pytest.mark.parametrize(

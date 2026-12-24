@@ -1,7 +1,7 @@
-import asyncio
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, Session
 
@@ -18,7 +18,7 @@ class Clock:
         self.time = time
 
     def ask(self, message):
-        return asyncio.run(self.session.execute(message))
+        return run_shared(self.session.execute(message))
 
 
 @pytest.fixture
@@ -60,8 +60,8 @@ def test_clock_of_the_computer():
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     instrument.add_clock_commands()
     session = Session(instrument)
-    answer = asyncio.run(session.execute("SYST:TZON 0;DATE?;TIME?"))
+    answer = run_shared(session.execute("SYST:TZON 0;DATE?;TIME?"))
     parts = [int(part) for part in answer.partition(".")[0].replace(";", ",").split(",")]
     assert abs(datetime(*parts, tzinfo=UTC) - datetime.now(UTC)) < timedelta(seconds=10)
-    asyncio.run(session.execute("SYST:TIME 0,0,0"))
-    assert asyncio.run(session.execute("SYST:ERR:CODE:ALL?")) == "-113"
+    run_shared(session.execute("SYST:TIME 0,0,0"))
+    assert run_shared(session.execute("SYST:ERR:CODE:ALL?")) == "-113"

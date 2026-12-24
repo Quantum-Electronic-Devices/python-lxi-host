@@ -1,9 +1,9 @@
-import asyncio
 import struct
 from dataclasses import replace
 from datetime import datetime, timedelta
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     DataSet,
@@ -38,7 +38,7 @@ class Bench:
         self.session = Session(self.instrument)
 
     def ask(self, message):
-        return asyncio.run(self.session.execute(message))
+        return run_shared(self.session.execute(message))
 
 
 @pytest.fixture
@@ -179,5 +179,5 @@ def test_without_data_sets():
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     add_format_commands(instrument)
     session = Session(instrument)
-    assert asyncio.run(session.execute("FORM:DINT ON;:SYST:ERR:CODE?")) is None
-    assert asyncio.run(session.execute("SYST:ERR:CODE?")) == "-113"
+    assert run_shared(session.execute("FORM:DINT ON;:SYST:ERR:CODE?")) is None
+    assert run_shared(session.execute("SYST:ERR:CODE?")) == "-113"

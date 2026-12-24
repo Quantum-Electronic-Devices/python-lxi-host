@@ -1,7 +1,7 @@
-import asyncio
 import math
 
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     Choice,
@@ -50,7 +50,7 @@ class Bench:
         return context.units.convert(0.01, "W")
 
     def ask(self, message):
-        return asyncio.run(self.session.execute(message))
+        return run_shared(self.session.execute(message))
 
     @property
     def errors(self):
@@ -152,7 +152,7 @@ def test_reset(bench):
 
 def test_clients_are_independent(bench):
     bench.ask("UNIT:POW DBM")
-    assert asyncio.run(Session(bench.instrument).execute("POW?")) == "1.0"
+    assert run_shared(Session(bench.instrument).execute("POW?")) == "1.0"
 
 
 def test_default_unit():

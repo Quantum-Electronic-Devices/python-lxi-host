@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import (
     Block,
@@ -25,7 +24,7 @@ def _ask(message, *commands):
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     for pattern, *parameters in commands:
         instrument.command(pattern, *parameters)(_do_nothing)
-    return asyncio.run(Session(instrument).execute(message))
+    return run_shared(Session(instrument).execute(message))
 
 
 def _get_headers(*commands):
@@ -92,5 +91,5 @@ def test_syntax_of_paths():
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     ChannelList(range(1, 5)).add_path_commands(instrument)
     session = Session(instrument)
-    answer = asyncio.run(session.execute("SYST:HELP:SYNT? 'ROUT:PATH:DEF'"))
+    answer = run_shared(session.execute("SYST:HELP:SYNT? 'ROUT:PATH:DEF'"))
     assert answer == '":ROUTe:PATH[:DEFine] <name>,<channel_list>"'

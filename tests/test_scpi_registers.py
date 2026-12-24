@@ -1,6 +1,5 @@
-import asyncio
-
 import pytest
+from loops import run_shared
 
 from lxi_host.scpi import Identity, Instrument, Operation, Questionable, Session
 
@@ -14,7 +13,7 @@ def client(instrument):
     """Return a function that sends messages of one client."""
     session = Session(instrument)
     session.status.clear()
-    return lambda message: asyncio.run(session.execute(message))
+    return lambda message: run_shared(session.execute(message))
 
 
 def test_detail_sets_the_bit_in_the_register_above(instrument):
@@ -68,7 +67,7 @@ def test_details_can_request_service(instrument):
     session = Session(instrument)
     requests = []
     session.status.on_service_request = lambda: requests.append(1)
-    asyncio.run(session.execute("*SRE 8;:STAT:QUES:ENAB 32"))
+    run_shared(session.execute("*SRE 8;:STAT:QUES:ENAB 32"))
     frequency.set(1)
     assert requests == [1]
 
