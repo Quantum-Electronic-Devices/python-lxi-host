@@ -7,7 +7,7 @@ the schema of a document does not allow raises a DocumentError.
 import dataclasses
 import re
 from base64 import b64decode, b64encode
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any, ClassVar, NamedTuple, Self, dataclass_transform, override
 from xml.etree import ElementTree
 
@@ -77,6 +77,36 @@ class _Child(NamedTuple):
     """How to read the text of an element without a class."""
 
 
+class _Extensions:
+    """The field for the elements of others."""
+
+
+@dataclasses.dataclass(frozen=True)
+class Extension:
+    """An element that LXI does not define, for a setting that only some devices have.
+
+    It can only have attributes. Everything inside of it is ignored.
+    """
+
+    name: str
+    """The name with the namespace of the manufacturer, for example {urn:maker}Trigger."""
+    attributes: Mapping[str, str] = dataclasses.field(default_factory=dict)
+    """The values. LXI wants unsecureEnabled if the setting can make the device unsecure."""
+
+    def __post_init__(self) -> None:
+        if not re.fullmatch(r"\{.+\}[^{}]+", self.name, re.DOTALL):
+            raise ValueError("The name needs a namespace, for example {urn:maker}Trigger")
+
+    def check(self) -> None:
+        """Raise a DocumentError if unsecureEnabled is there, but not true or false."""
+        self.is_unsecure()
+
+    def is_unsecure(self) -> bool:
+        """Return True if the setting makes the device unsecure."""
+        value = self.attributes.get("unsecureEnabled", "false")
+        return bool(_parse(BOOLEAN, value, f"{self.name}/@unsecureEnabled"))
+
+
 # These return Any, like dataclasses.field, so that they fit to the type of each field
 
 
@@ -103,7 +133,14 @@ def text(name: str, kind: Kind[Any], **options: Any) -> Any:
     return dataclasses.field(metadata={_KEY: _Child(name, None, False, kind)}, **options)
 
 
-@dataclass_transform(frozen_default=True, field_specifiers=(attribute, child, children, text))
+def extensions(*, default: tuple[()]) -> Any:
+    """A field that is a sequence of Extension. It has to be the last one."""
+    return dataclasses.field(default=default, metadata={_KEY: _Extensions()})
+
+
+@dataclass_transform(
+    frozen_default=True, field_specifiers=(attribute, child, children, text, extensions)
+)
 class Element:
     """The base class. The fields have the order that the schema wants.
 
@@ -111,7 +148,10 @@ class Element:
     """
 
     has_extensions: ClassVar[bool] = False
-    """True if the schema allows attributes and elements of others. They are ignored."""
+    """True if the schema allows attributes and elements of others.
+
+    They are ignored, except for elements if there is a field for them.
+    """
 
     @override
     def __init_subclass__(cls, **options: Any) -> None:
@@ -128,6 +168,10 @@ class Element:
             if isinstance(part, _Attribute):
                 if value is not None:
                     element.set(part.name, part.kind.format(value))
+                continue
+            if isinstance(part, _Extensions):
+                for extension in value:
+                    ElementTree.SubElement(element, extension.name, dict(extension.attributes))
                 continue
             values = value if part.is_list else [value]
             for item in values:
@@ -150,6 +194,10 @@ class Element:
                 text = attributes.pop(part.name, None)
                 if text is not None:
                     values[name] = _parse(part.kind, text, f"{place}/@{part.name}")
+                continue
+            if isinstance(part, _Extensions):
+                cls._check_rest(place, {}, elements, namespace)
+                values[name] = tuple(Extension(item.tag, dict(item.attrib)) for item in elements)
                 continue
             items = []
             while elements and elements[0].tag == f"{{{namespace}}}{part.name}":
@@ -227,7 +275,7 @@ class _TreeBuilder(ElementTree.TreeBuilder):
         raise DocumentError("a document type is not allowed")
 
 
-def _get_parts(cls: type[Element]) -> list[tuple[str, _Attribute | _Child]]:
+def _get_parts(cls: type[Element]) -> list[tuple[str, _Attribute | _Child | _Extensions]]:
     return [(field.name, field.metadata[_KEY]) for field in dataclasses.fields(cls)]  # type: ignore[arg-type]
 
 

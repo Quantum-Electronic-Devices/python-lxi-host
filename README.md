@@ -136,6 +136,20 @@ The settings are documents from `lxi_host.configuration`. Everyone can read them
 Changes need HTTPS, and a password or key. The page for the network settings then has the same users,
 so leave out `check_password`.
 
+A device can have settings that LXI does not define. They are elements with a namespace of the
+manufacturer, in the `extensions` of the interface:
+
+```python
+from lxi_host.configuration import Extension
+
+trigger = Extension("{urn:maker}Trigger", {"port": "5000", "unsecureEnabled": "true"})
+interface = Interface(extensions=[trigger])
+```
+
+`unsecureEnabled` is required for everything that can make the device unsecure. While it is `true`, the
+device tells its clients that it is in the unsecure mode. If a client leaves out the element, the
+device has to turn it off.
+
 The LXI API can also give the device a certificate from a certificate authority:
 
 ```python

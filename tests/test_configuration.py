@@ -14,6 +14,7 @@ from lxi_host.configuration import (
     CommonConfiguration,
     DeviceSpecificConfiguration,
     DocumentError,
+    Extension,
     HiSLIP,
     HiSLIPMechanisms,
     Interface,
@@ -61,6 +62,11 @@ COMPLETE = CommonConfiguration(
                 mechanisms=HiSLIPMechanisms(anonymous=OFF, plain=ON, scram=ON, mtls=OFF),
             ),
             vxi11=VXI11(False),
+            extensions=(
+                Extension("{urn:maker}Trigger", {"port": "5000", "unsecureEnabled": "false"}),
+                Extension("{urn:maker}Trigger", {"port": "5001"}),
+                Extension("{urn:other}Empty"),
+            ),
         ),
         Interface("USB", enabled=False),
     ),
@@ -114,6 +120,25 @@ def test_password_element():
     )
     authentication = CommonConfiguration.from_xml(xml.encode()).client_authentication
     assert authentication.credentials[0].passwords == (Password("ClearText", "secret"),)
+
+
+def test_extensions_of_others():
+    """A client can send anything there, so it must not cause an error."""
+    xml = interface(
+        '<VXI11/><color xmlns="{a&#10;" unsecureEnabled="?"><b>text</b></color>'
+        '<color xmlns="urn:other" xmlns:o="urn:other" o:red="1">text</color>'
+    )
+    [answer] = CommonConfiguration.from_xml(xml.encode()).interfaces
+    assert answer.extensions == (
+        Extension("{{a\n}color", {"unsecureEnabled": "?"}),
+        Extension("{urn:other}color", {"{urn:other}red": "1"}),
+    )
+
+
+@pytest.mark.parametrize("name", ["Trigger", "{}Trigger", "{urn:maker}"])
+def test_extension_needs_a_namespace(name):
+    with pytest.raises(ValueError, match="needs a namespace"):
+        Extension(name)
 
 
 def common(content="<Interface/>", attributes='HSMPresent="0"'):

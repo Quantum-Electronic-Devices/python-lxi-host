@@ -14,6 +14,7 @@ from lxi_host.configuration import (
     CommonConfiguration,
     DeviceSpecificConfiguration,
     DocumentError,
+    Extension,
     HiSLIP,
     Interface,
     IPv4,
@@ -56,6 +57,12 @@ ADDRESSES = DeviceSpecificConfiguration(
     ipv4=IPv4Addresses("192.0.2.2", "255.255.255.0", "192.0.2.1", "192.0.2.3"),
     ipv6=IPv6Addresses((IPv6Address("2001:db8::2/64", "fe80::1", "2001:db8::1"),)),
 )
+
+
+def extended(value):
+    """An interface with a setting that LXI does not define."""
+    extension = Extension("{urn:maker}Trigger", {"port": "5000", "unsecureEnabled": value})
+    return Interface(other_unsecure_protocols_enabled=False, extensions=(extension,))
 
 
 class Settings:
@@ -290,6 +297,26 @@ def test_what_the_device_has():
     assert (status, applied) == (200, [configuration])
 
 
+def test_extensions():
+    def configuration(*interfaces):
+        return CommonConfiguration(True, True, interfaces)
+
+    settings = Settings(configuration(extended("false")))
+    unknown = Extension("{urn:other}Trigger", {"unsecureEnabled": "?"})
+    for known in extended("true").extensions, ():
+        # The device ignores the one that it does not have, also with strict
+        wanted = replace(extended("true"), extensions=(*known, unknown))
+        status, _, applied = put(COMMON, configuration(wanted), settings)
+        assert (status, applied[-1].interfaces[0].extensions) == (200, known)
+
+    settings.applied = []
+    extensions = (*extended("true").extensions, *extended("?").extensions)
+    wanted = replace(extended("true"), extensions=extensions)
+    status, answer, applied = put(COMMON, configuration(wanted), settings)
+    assert (status, applied) == (400, [])
+    assert "@unsecureEnabled: true or false is expected" in answer
+
+
 def test_device_without_network_details():
     interface = Interface("broken")
     configuration = CommonConfiguration(True, None, (interface,))
@@ -349,6 +376,9 @@ def test_refused_addresses(configuration):
         (Interface(other_unsecure_protocols_enabled=False), False),
         # The program knows about something else
         (Interface(other_unsecure_protocols_enabled=False, unsecure_mode=True), True),
+        (extended("true"), True),
+        (extended("false"), False),
+        (replace(extended("true"), enabled=False), False),
         # The program can't hide it
         (Interface(other_unsecure_protocols_enabled=True, unsecure_mode=False), True),
     ],

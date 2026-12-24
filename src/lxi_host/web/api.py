@@ -13,6 +13,7 @@ from ..configuration import (
     CommonConfiguration,
     DeviceSpecificConfiguration,
     DocumentError,
+    Extension,
     Interface,
     IPv6,
     Network,
@@ -253,6 +254,7 @@ def _fit_interface(wanted: Interface, current: Interface, strict: bool) -> Inter
         if getattr(wanted, name) is not None and getattr(current, name) is None:
             _check_missing(name, [getattr(wanted, name)], strict)
             changes[name] = None
+    changes["extensions"] = _fit_extensions(wanted, current)
     network = wanted.network
     if network is not None:
         has_ipv6 = current.network is not None and current.network.ipv6 is not None
@@ -261,6 +263,15 @@ def _fit_interface(wanted: Interface, current: Interface, strict: bool) -> Inter
             network = replace(network, ipv6=None)
         changes["network"] = _complete_network(network, _has_dynamic_dns(current.network))
     return replace(wanted, **changes)
+
+
+def _fit_extensions(wanted: Interface, current: Interface) -> tuple[Extension, ...]:
+    """LXI wants the device to ignore those that it does not know, also with strict."""
+    names = {extension.name for extension in current.extensions}
+    fitting = tuple(extension for extension in wanted.extensions if extension.name in names)
+    for extension in fitting:
+        extension.check()
+    return fitting
 
 
 def _describe_network(interface: Interface) -> Interface:

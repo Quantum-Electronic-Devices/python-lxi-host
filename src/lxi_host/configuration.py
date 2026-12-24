@@ -17,10 +17,12 @@ from ._xml import (
     Document,
     DocumentError,
     Element,
+    Extension,
     Kind,
     attribute,
     child,
     children,
+    extensions,
 )
 
 __all__ = [
@@ -32,6 +34,7 @@ __all__ = [
     "CommonConfiguration",
     "DeviceSpecificConfiguration",
     "DocumentError",
+    "Extension",
     "HiSLIP",
     "HiSLIPMechanisms",
     "HTTP",
@@ -217,6 +220,8 @@ class Interface(Element):
     scpi_tls: Sequence[SCPITLS] = children("SCPITLS", SCPITLS, default=())
     hislip: HiSLIP | None = child("HiSLIP", HiSLIP, default=None)
     vxi11: VXI11 | None = child("VXI11", VXI11, default=None)
+    extensions: Sequence[Extension] = extensions(default=())
+    """Settings of the device that LXI does not know. Everyone can read them."""
 
     @override
     def check(self) -> None:
@@ -257,6 +262,7 @@ class Interface(Element):
             or (ipv6 is not None and ipv6.enabled and not ipv6.privacy_mode_enabled)
             # The web pages send clients to HTTPS for everything that changes something
             or any(service.name != "Human-Interface" for service in services)
+            or any(extension.is_unsecure() for extension in self.extensions)
         )
 
 
