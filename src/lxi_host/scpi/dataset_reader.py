@@ -8,6 +8,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from decimal import Decimal
 
+from .checksums import has_checksum
 from .datasets import DataSet, Dimension
 from .errors import ScpiError
 from .parameters import Block, Number, Text, split_mnemonic
@@ -39,8 +40,8 @@ class ReceivedDataSet:
 class DataSetParameter:
     """A list of numbers that describes itself. The value is a ReceivedDataSet.
 
-    The parts that a client sends for other purposes, such as notes, traces and checksums, are
-    ignored.
+    The parts that a client sends for other purposes, such as notes and traces, are ignored. If
+    there is a checksum, it has to fit.
     """
 
     optional: bool = False
@@ -196,6 +197,7 @@ def _convert(root: _Node) -> ReceivedDataSet:
         time=_read_time(root.find("IDENtify")),
     )
     explicit = [column for column in columns if column.dimension.step is None]
+    _check_sum(curve)
     values = _read_values(curve.find("VALues").values, {column.encoding for column in explicit})
     sizes = data_set.find_sizes(len(values))
     if any(column.size not in (None, size) for column, size in zip(columns, sizes, strict=True)):
@@ -237,10 +239,27 @@ def _read_dimension(node: _Node, change: _Node, encode: _Node) -> _Column:
     return _Column(dimension, scale, offset, size, encoding_name, special_values)
 
 
+def _check_sum(curve: _Node) -> None:
+    checksum = curve.read_number("CSUM")
+    kind = curve.read_word("CTYPe", "CRC16")
+    if checksum is None or kind == "NONE":
+        return
+    data = b"".join(
+        Block().parse(text) if _is_block(text) else text.encode("latin-1", "replace")
+        for text in curve.find("VALues").values
+    )
+    if not has_checksum(data, kind, round(checksum)):
+        raise ScpiError(-230, "the checksum of the data set is wrong")
+
+
+def _is_block(text: str) -> bool:
+    return re.match("#[0-9]", text) is not None
+
+
 def _read_values(texts: list[str], encodings: set[str]) -> list[float]:
     numbers: list[float] = []
     for text in texts:
-        if not re.match("#[0-9]", text):
+        if not _is_block(text):
             numbers.append(_NOT_A_NUMBER if _is_not_a_number(text) else Number().parse(text))
             continue
         if len(encodings) > 1:
