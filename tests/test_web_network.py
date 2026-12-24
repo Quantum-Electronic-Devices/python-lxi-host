@@ -8,7 +8,7 @@ import pytest
 from test_web import device, request
 from test_web_api import LOGIN, Settings
 
-from lxi_host.web import NetworkSettings, WebApp
+from lxi_host.web import IPv6Settings, NetworkSettings, WebApp
 
 SETTINGS = NetworkSettings(
     hostname="device",
@@ -134,6 +134,90 @@ def test_hislip_port():
     send(network, FORM | {"hislip_port": "4880"})
     assert network.applied[-1].hislip_port is None
     assert "HiSLIP" not in request(app(network), "/network", headers=[login()])[2].decode()
+
+
+IPV6 = IPv6Settings(
+    is_automatic=False, ip_address="fd00::2", prefix_length=48, gateway="fe80::1", has_privacy=True
+)
+IPV6_FORM = FORM | {
+    "ipv6_mode": "manual",
+    "ipv6_address": "fd00::2",
+    "ipv6_prefix_length": "48",
+    "ipv6_gateway": "fe80::1",
+    "ipv6_privacy": "on",
+}
+
+
+def test_ipv6_settings():
+    network = Network(replace(SETTINGS, ipv6=IPV6))
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert values(page).items() >= {
+        ("ipv6_address", "fd00::2"),
+        ("ipv6_prefix_length", "48"),
+        ("ipv6_gateway", "fe80::1"),
+    }
+    assert 'name="ipv6_mode" value="manual" checked' in page
+    assert 'name="ipv6_privacy" value="on" checked' in page
+    assert send(network, IPV6_FORM)[0] == 303
+    assert network.applied[-1].ipv6 == IPV6
+    # In the automatic mode, the addresses can be empty
+    form = FORM | {"ipv6_mode": "automatic", "ipv6_prefix_length": "64"}
+    assert send(network, form)[0] == 303
+    assert network.applied[-1].ipv6 == IPv6Settings(has_privacy=False)
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert 'name="ipv6_mode" value="automatic" checked' in page
+    assert 'name="ipv6_privacy" value="on">' in page
+
+
+def test_device_without_ipv6_or_privacy_setting():
+    network = Network()
+    send(network, IPV6_FORM)
+    assert network.applied[-1].ipv6 is None
+    assert "IPv6" not in request(app(network), "/network", headers=[login()])[2].decode()
+    network = Network(replace(SETTINGS, ipv6=IPv6Settings()))
+    send(network, IPV6_FORM)
+    assert network.applied[-1].ipv6 == replace(IPV6, has_privacy=None)
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert "ipv6_privacy" not in page
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "text"),
+    [
+        ("ipv6_mode", "", "mode"),
+        ("ipv6_prefix_length", "", "prefix length"),
+        ("ipv6_prefix_length", "0", "prefix length"),
+        ("ipv6_prefix_length", "129", "prefix length"),
+        ("ipv6_address", "", "address is not valid"),
+        ("ipv6_address", "192.168.1.2", "address is not valid"),
+        ("ipv6_address", "fd00::2/64", "address is not valid"),
+        ("ipv6_address", "fd00::", "can't have"),
+        ("ipv6_address", "ff02::1", "can't have"),
+        ("ipv6_address", "::1", "can't have"),
+        ("ipv6_address", "fe80::2%1", "can't have"),
+        ("ipv6_gateway", "router", "gateway is not valid"),
+        ("ipv6_gateway", "fd00:0::2", "another address"),
+        ("ipv6_gateway", "fd01::1", "another address"),
+    ],
+)
+def test_ipv6_mistakes(field, value, text):
+    network = Network(replace(SETTINGS, ipv6=IPV6))
+    status, _, body = send(network, IPV6_FORM | {field: value})
+    page = body.decode()
+    assert (status, network.applied) == (400, [])
+    assert text in unescape(re.search('<div role="alert">(.*?)</div>', page)[1])
+
+
+def test_no_ipv6_gateway():
+    network = Network(replace(SETTINGS, ipv6=IPV6))
+    assert send(network, IPV6_FORM | {"ipv6_gateway": ""})[0] == 303
+    assert network.settings.ipv6.gateway == ""
+
+
+def test_two_addresses_in_an_ipv6_network():
+    network = Network(replace(SETTINGS, ipv6=IPV6))
+    form = {"ipv6_address": "fd00::", "ipv6_prefix_length": "127", "ipv6_gateway": "fd00::1"}
+    assert send(network, IPV6_FORM | form)[0] == 303
 
 
 def test_mdns_setting():
