@@ -4,6 +4,7 @@ import asyncio
 import logging
 import socket
 import ssl
+from collections.abc import Sequence
 
 _logger = logging.getLogger(__name__)
 
@@ -14,7 +15,9 @@ _HANDSHAKE_TIMEOUT = 5
 class StreamServer:
     """A TCP server. A subclass handles a connection in serve()."""
 
-    def __init__(self, host: str | None, port: int, *, buffer_size: int = 65536) -> None:
+    def __init__(
+        self, host: str | Sequence[str] | None, port: int, *, buffer_size: int = 65536
+    ) -> None:
         """Without a host, the server listens on all interfaces. Port 0 picks a free port."""
         self._host = host
         self._port = port

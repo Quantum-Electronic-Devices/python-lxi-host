@@ -4,7 +4,7 @@ import struct
 from collections.abc import Sequence
 from dataclasses import dataclass
 from enum import IntEnum
-from typing import Self
+from typing import Self, override
 
 _MAGIC = b"LXI"
 # Magic value, domain, name, sequence, seconds, nanoseconds, their fraction, epoch and flags
@@ -109,6 +109,21 @@ class EventMessage:
         )
         fields = [_FIELD.pack(len(field.data), field.kind) + field.data for field in self.data]
         return b"".join([header, *fields, _END])
+
+    @override
+    def __str__(self) -> str:
+        """Describe the message for a log."""
+        parts = [self.name or "null event"]
+        if not self.is_stateless:
+            parts.append("on" if self.is_true else "off")
+        if self.time is not None:
+            seconds, nanoseconds = divmod(self.time, _NANOSECONDS)
+            parts.append(f"at {seconds}.{nanoseconds:09}")
+        if self.is_error:
+            parts.append("(error)")
+        if self.is_acknowledgement:
+            parts.append("(acknowledgement)")
+        return " ".join(parts)
 
     @classmethod
     def from_bytes(cls, message: bytes) -> Self:
