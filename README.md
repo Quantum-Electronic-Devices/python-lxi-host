@@ -107,7 +107,8 @@ app = WebApp(identify, network=Network(), check_password=check_password)
 ```
 
 `check_password` is a coroutine function that gets the user name and the password, and returns `True`
-if they are right. The page is at `/network` and needs HTTPS.
+if they are right. The page is at `/network` and needs HTTPS. If the device has IPv6, add
+`ipv6=IPv6Settings()` to the settings.
 
 Other programs can read and change the settings with the LXI API, if the program provides them with
 the methods of `lxi_host.web.DeviceSettings`:
