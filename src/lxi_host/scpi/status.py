@@ -5,7 +5,6 @@ the second volume.
 """
 
 import math
-import re
 import weakref
 from collections.abc import Callable
 from enum import IntFlag
@@ -89,8 +88,6 @@ _EVENT_OF_HUNDRED = {
 
 # Bit 15 is always 0
 _ALL_CONDITIONS = 0x7FFF
-_NON_DECIMAL = re.compile("#([HQB])([0-9A-F]+)", re.IGNORECASE)
-_BASES = {"H": 16, "Q": 8, "B": 2}
 
 
 class Conditions:
@@ -257,13 +254,7 @@ class _RegisterValue:
         self._maximum = maximum
 
     def parse(self, text: str) -> int:
-        if match := _NON_DECIMAL.fullmatch(text):
-            try:
-                value = int(match[2], _BASES[match[1].upper()])
-            except ValueError:
-                raise ScpiError(-120, text) from None
-        else:
-            value = math.floor(Number().parse(text) + 0.5)
+        value = math.floor(Number().parse(text) + 0.5)
         if not 0 <= value <= self._maximum:
             raise ScpiError(-222, text)
         return value

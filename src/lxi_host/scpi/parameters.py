@@ -21,6 +21,8 @@ _NUMBER = re.compile(
     """,
     re.VERBOSE | re.ASCII,
 )
+_NON_DECIMAL = re.compile("#([HQB])([0-9A-F]+)")
+_BASES = {"H": 16, "Q": 8, "B": 2}
 _STRING = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")
 _CHARACTER_DATA = re.compile(r"[A-Z]\w*", re.ASCII | re.IGNORECASE)
 _LIMIT = 9.9e37
@@ -83,7 +85,9 @@ class Number:
     If the unit is logarithmic, such as DBM, clients can also use the linear one, such as W. The
     value is still in the logarithmic unit.
 
-    The client can write MINimum, MAXimum and DEFault if the matching value is given here.
+    The client can write MINimum, MAXimum and DEFault if the matching value is given here. It can
+    also write INFinity if the maximum is math.inf, NINFinity if the minimum is -math.inf, and NAN
+    if allow_nan is True.
     """
 
     unit: str = ""
@@ -91,16 +95,23 @@ class Number:
     maximum: float | None = None
     default: float | None = None
     optional: bool = False
+    allow_nan: bool = False
 
     def parse(self, text: str) -> float:
         text = text.upper()
-        match = _NUMBER.fullmatch(text)
-        if match:
+        if match := _NUMBER.fullmatch(text):
             value = self._read(**match.groupdict(default="0"))
-        else:
-            value = self._named_value(text)
+        elif match := _NON_DECIMAL.fullmatch(text):
+            value = _read_non_decimal(match[1], match[2])
+        elif text == "NAN" and self.allow_nan:
+            return math.nan
+        elif math.isinf(value := self._named_value(text)):
+            return value
+        if abs(value) == _LIMIT and math.copysign(math.inf, value) in (self.minimum, self.maximum):
+            # SCPI writes infinity this way
+            return math.copysign(math.inf, value)
         if (
-            not abs(value) <= _LIMIT
+            abs(value) > _LIMIT
             or (self.minimum is not None and value < self.minimum)
             or (self.maximum is not None and value > self.maximum)
         ):
@@ -142,6 +153,8 @@ class Number:
             "MINimum": self.minimum,
             "MAXimum": self.maximum,
             "DEFault": self.default,
+            "INFinity": self.maximum if self.maximum == math.inf else None,
+            "NINFinity": self.minimum if self.minimum == -math.inf else None,
         }
         for name, value in names.items():
             if text in split_mnemonic(name):
@@ -157,6 +170,15 @@ class Number:
         if _CHARACTER_DATA.fullmatch(text):
             raise ScpiError(-148, text)
         raise ScpiError(-120, text)
+
+
+def _read_non_decimal(base: str, digits: str) -> float:
+    if len(digits) > _MAX_DIGITS:
+        raise ScpiError(-124)
+    try:
+        return float(int(digits, _BASES[base]))
+    except ValueError:
+        raise ScpiError(-121, digits) from None
 
 
 def _multiplier(suffix: str, unit: str) -> Decimal:

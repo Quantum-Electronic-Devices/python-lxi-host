@@ -114,6 +114,10 @@ def test_separators_inside_strings(instrument):
         ("-." + "0" * 5000 + "15E5002", -15),
         ("0" * 5000 + ".0", 0),
         ("1500e-0002", 15),
+        ("#h0A", 10),
+        ("#Q17", 15),
+        ("#b101", 5),
+        ("#H" + "0" * 200 + "1", 1),
     ],
 )
 def test_numbers(text, value):
@@ -137,7 +141,12 @@ def test_numbers(text, value):
         ("NAN", -148),
         ("'1'", -158),
         ("1.2.3", -120),
-        ("#H10", -120),
+        ("#H1A", -222),
+        ("#H" + "F" * 256, -124),
+        ("#B12", -121),
+        ("#H", -120),
+        ("#X1", -120),
+        ("INF", -148),
     ],
 )
 def test_wrong_numbers(instrument, text, number):
@@ -179,6 +188,33 @@ def test_wrong_logarithmic_numbers(unit, text, error):
     with pytest.raises(ScpiError) as caught:
         Number(unit).parse(text)
     assert caught.value.number == error
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [
+        ("INF", math.inf),
+        ("infinity", math.inf),
+        ("9.9E37", math.inf),
+        ("MAX", math.inf),
+        ("NINF", -math.inf),
+        ("-9.9E37", -math.inf),
+        ("MIN", -math.inf),
+        ("9.8E37", 9.8e37),
+    ],
+)
+def test_infinity(text, value):
+    assert Number("V", minimum=-math.inf, maximum=math.inf).parse(text) == value
+
+
+@pytest.mark.parametrize("text", ["1E32000", "9.91E37", "INF", "NAN"])
+def test_infinity_is_not_allowed(text):
+    with pytest.raises(ScpiError):
+        Number(minimum=-math.inf).parse(text)
+
+
+def test_not_a_number():
+    assert math.isnan(Number(minimum=0, maximum=1, allow_nan=True).parse("nan"))
 
 
 def test_unit_not_allowed():
