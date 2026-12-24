@@ -9,6 +9,7 @@ from .rpc import Arguments, pack_call, pack_opaque, pack_record
 _SERVICE_REQUEST = 30
 _TCP = 0
 _CONNECT_TIMEOUT = 2
+_MAX_PORT = 0xFFFF
 
 
 class InterruptChannel:
@@ -30,10 +31,13 @@ class InterruptChannel:
         _, port, program, version, family = (arguments.unsigned() for _ in range(5))
         if family != _TCP:
             raise DeviceError(ErrorCode.NOT_SUPPORTED)
+        if port > _MAX_PORT:
+            # Windows would connect to another port instead of reporting an error
+            raise DeviceError(ErrorCode.NO_CHANNEL)
         try:
             async with asyncio.timeout(_CONNECT_TIMEOUT):
                 _, writer = await asyncio.open_connection(host, port)
-        except (OSError, OverflowError):
+        except OSError:
             raise DeviceError(ErrorCode.NO_CHANNEL) from None
         return cls(writer, program, version)
 
