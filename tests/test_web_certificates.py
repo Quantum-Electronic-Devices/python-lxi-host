@@ -1,4 +1,5 @@
 import re
+from dataclasses import replace
 
 import pytest
 import xmlschema
@@ -13,6 +14,7 @@ from lxi_host.certificate_documents import (
     CertificateRequest,
     Literals,
 )
+from lxi_host.certificate_store import SECURITY_FUNCTION
 from lxi_host.configuration import read_schema
 from lxi_host.web import WebApp
 
@@ -88,6 +90,14 @@ def test_client_learns_the_algorithms(send):
     schema.validate(body.decode())
     assert re.search(rb"<Title>.*SignatureAlgorithm.*</Title>", body)
     assert b"<Instance>1.2.840.10045.4.3.2,1.2.840.10045.4.3.3<" in body
+
+
+def test_identification_names_the_algorithms():
+    name, algorithms = SECURITY_FUNCTION.options[0]
+    assert name == "CryptoSuites"
+    document = replace(identify(), extended_functions=[SECURITY_FUNCTION]).to_xml("http://device")
+    assert f"<CryptoSuites>{algorithms}</CryptoSuites>".encode() in document
+    assert algorithms == "1.2.840.10045.4.3.2,1.2.840.10045.4.3.3"
 
 
 def read_served_schema(send, path):
