@@ -5,10 +5,10 @@ import math
 import re
 
 from .errors import ScpiError
+from .parameters import Number
 from .parser import WHITE_SPACE
 
 _LIST = re.compile(r"\([\x00-\x20]*@([^()]*)\)")
-_NUMBER = re.compile(r"\d{1,9}", re.ASCII)
 # A short message can name the same range many times
 _MAX_CHANNELS = 10_000
 
@@ -37,7 +37,9 @@ class ChannelList:
         if not match:
             raise ScpiError(-171, text)
         channels: list[tuple[int, ...]] = []
-        for item in match[1].split(","):
+        # An empty list is allowed
+        items = match[1].split(",") if match[1].strip(WHITE_SPACE) else []
+        for item in items:
             selected = self._select(item)
             if len(channels) + math.prod(map(len, selected)) > _MAX_CHANNELS:
                 raise ScpiError(-223, f"more than {_MAX_CHANNELS} channels")
@@ -60,12 +62,16 @@ class ChannelList:
 
     def _read(self, text: str) -> list[int]:
         """Return the position of a channel such as 1!3 in each of the ranges."""
-        numbers = [number.strip(WHITE_SPACE) for number in text.split("!")]
-        if len(numbers) != len(self._channels) or not all(map(_NUMBER.fullmatch, numbers)):
+        texts = [number.strip(WHITE_SPACE) for number in text.split("!")]
+        if len(texts) != len(self._channels) or not all(texts):
             raise ScpiError(-171, text)
         try:
+            numbers = [round(Number().parse(number)) for number in texts]
+        except ScpiError:
+            raise ScpiError(-171, text) from None
+        try:
             return [
-                channels.index(int(number))
+                channels.index(number)
                 for channels, number in zip(self._channels, numbers, strict=True)
             ]
         except ValueError:
