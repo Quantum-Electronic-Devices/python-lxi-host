@@ -1,0 +1,140 @@
+import asyncio
+import struct
+from datetime import datetime
+
+import pytest
+
+from lxi_host.scpi import (
+    DataSet,
+    Dimension,
+    Identity,
+    Instrument,
+    Session,
+    add_format_commands,
+)
+
+TIME = Dimension("X", "S", start=0.5, step=0.1)
+VOLTAGE = Dimension("Y", "V")
+CURRENT = Dimension("I", "A")
+
+
+class Bench:
+    def __init__(self):
+        self.instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
+        self.numbers = [1, 2.5, 3]
+        self.data_set = DataSet((TIME, VOLTAGE))
+        add_format_commands(self.instrument, data_sets=True)
+
+        @self.instrument.command("TRACe?")
+        async def get_trace(context):
+            return context.format.encode(self.numbers, self.data_set)
+
+        @self.instrument.command("*RST")
+        async def reset(context):
+            pass
+
+        self.session = Session(self.instrument)
+
+    def ask(self, message):
+        return asyncio.run(self.session.execute(message))
+
+
+@pytest.fixture
+def bench():
+    return Bench()
+
+
+def test_data_set(bench):
+    answer = bench.ask("FORM:DINT?;DINT ON;DINT?;:TRAC?")
+    assert answer == (
+        "0;1;(DIF(VERS 1999.0)ENC(FORM ASC)"
+        'DIM=X(TYPE IMPL SCAL 0.1 OFFS 0.4 SIZE 3 UNIT "S")'
+        'DIM=Y(TYPE EXPL SIZE 3 UNIT "V")'
+        "DATA(CURV(VAL 1,2.5,3)))"
+    )
+    assert bench.ask("FORM:DINT OFF;:TRAC?") == "1,2.5,3"
+    assert bench.ask("FORM:DINT ON;*RST;:TRAC?") == "1,2.5,3"
+
+
+def test_names_and_time(bench):
+    time = datetime(2026, 1, 2, 3, 4, 5, 60000)
+    bench.data_set = DataSet((Dimension("Y", "", name='The "Y"'),), name="Run 1", time=time)
+    assert bench.ask("FORM:DINT ON;:TRAC?") == (
+        '(DIF(VERS 1999.0)IDEN(NAME "Run 1" DATE 2026,1,2 TIME 3,4,5.060000)ENC(FORM ASC)'
+        'DIM=Y(NAME "The ""Y""" TYPE EXPL SIZE 3 UNIT "")DATA(CURV(VAL 1,2.5,3)))'
+    )
+
+
+@pytest.mark.parametrize(
+    ("command", "code", "encoding"),
+    [
+        ("REAL,32", ">3f", "IFP32"),
+        ("REAL;:FORM:BORD SWAP", "<3d", "SFP64"),
+        ("INT", ">3h", "INT16"),
+        ("INT,8;:FORM:BORD SWAP", "3b", "INT8"),
+        ("UINT,32;:FORM:BORD SWAP", "<3I", "SUINT32"),
+    ],
+)
+def test_block(bench, command, code, encoding):
+    bench.numbers = [1, 100, 3]
+    answer = bench.ask(f"FORM:DINT ON;:FORM {command};:TRAC?")
+    data = struct.pack(code, *bench.numbers).decode("latin-1")
+    length = str(len(data))
+    assert f"ENC(FORM {encoding})" in answer
+    assert answer.endswith(f"DATA(CURV(VAL #{len(length)}{length}{data})))")
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "count", "sizes"),
+    [
+        ((TIME, VOLTAGE, CURRENT), 6, [3, 3, 3]),
+        ((Dimension("Z", "M", step=1, size=2), TIME, VOLTAGE), 6, [2, 3, 6]),
+        ((Dimension("X", "S", step=1, size=4), VOLTAGE), 4, [4, 4]),
+        ((VOLTAGE,), 2, [2]),
+    ],
+)
+def test_sizes(bench, dimensions, count, sizes):
+    bench.data_set = DataSet(dimensions)
+    bench.numbers = range(count)
+    answer = bench.ask("FORM:DINT ON;:TRAC?")
+    assert [int(part.split()[0]) for part in answer.split("SIZE ")[1:]] == sizes
+
+
+@pytest.mark.parametrize(
+    ("dimensions", "count"),
+    [
+        ((TIME, VOLTAGE, CURRENT), 5),
+        ((Dimension("X", "S", step=1, size=4), VOLTAGE), 5),
+        ((Dimension("Z", "M", step=1, size=2), TIME, VOLTAGE), 5),
+        ((Dimension("Z", "M", step=1), TIME, VOLTAGE), 6),
+        ((TIME, VOLTAGE), 0),
+    ],
+)
+def test_wrong_number_of_values(dimensions, count):
+    with pytest.raises(ValueError, match="fit|no size"):
+        DataSet(dimensions).format("", count, "ASC")
+
+
+def test_wrong_dimensions():
+    with pytest.raises(ValueError, match="label"):
+        DataSet((VOLTAGE, VOLTAGE))
+    with pytest.raises(ValueError, match="no step"):
+        DataSet((TIME,))
+
+
+@pytest.mark.parametrize(
+    "values",
+    [{"label": "x"}, {"label": "X" * 13}, {"start": 1}, {"size": 2}, {"step": 0}]
+    + [{"step": 1, "size": 0}, {"unit": "\N{DEGREE SIGN}C"}],
+)
+def test_wrong_dimension(values):
+    with pytest.raises(ValueError, match="label|need a step|can't be 0|ASCII"):
+        Dimension(**{"label": "X", "unit": "V", **values})
+
+
+def test_without_data_sets():
+    instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
+    add_format_commands(instrument)
+    session = Session(instrument)
+    assert asyncio.run(session.execute("FORM:DINT ON;:SYST:ERR:CODE?")) is None
+    assert asyncio.run(session.execute("SYST:ERR:CODE?")) == "-113"

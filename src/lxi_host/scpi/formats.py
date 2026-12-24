@@ -7,8 +7,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
 
+from .datasets import DataSet
 from .errors import ScpiError
-from .parameters import LIMIT, Block, Choice, Number, Word, format_value
+from .parameters import LIMIT, Block, Boolean, Choice, Number, Word, format_value
 
 if TYPE_CHECKING:
     from .instrument import Context, Instrument
@@ -24,6 +25,7 @@ _BLOCK_CODES = {
     "REAL": {64: "d", 32: "f"},
 }
 # The prefix, and the format for the digits
+_DATA_SET_CODES = {"INTeger": "INT", "UINTeger": "UINT", "REAL": "FP"}
 _DIGIT_FORMATS = {"BINary": ("#B", "b"), "OCTal": ("#Q", "o"), "HEXadecimal": ("#H", "X")}
 _MAX_DIGITS = {"ASCii": 17, "BINary": 64, "OCTal": 22, "HEXadecimal": 16}
 
@@ -38,6 +40,7 @@ class NumberFormat:
         self.type = _ASCII
         self.length = 0
         self.byte_order = _NORMAL
+        self.has_data_sets = False
 
     def set_type(self, name: Word, length: int | None) -> None:
         """Set the type and its length, which is in bits for the binary types, or else in digits."""
@@ -53,9 +56,28 @@ class NumberFormat:
                 raise ScpiError(-222, f"{length} digits")
         self.type, self.length = name, length
 
-    def encode(self, numbers: Iterable[float]) -> str | bytes:
-        """Return the answer with these numbers, in the format that the client has chosen."""
+    def encode(self, numbers: Iterable[float], data_set: DataSet | None = None) -> str | bytes:
+        """Return the answer with these numbers, in the format that the client has chosen.
+
+        The data set describes them for the clients that have sent FORMat:DINTerchange ON.
+        """
         numbers = list(numbers)
+        answer = self._encode(numbers)
+        if data_set is None or not self.has_data_sets:
+            return answer
+        return data_set.format(format_value(answer), len(numbers), self._data_set_encoding)
+
+    @property
+    def _data_set_encoding(self) -> str:
+        """The name of the format in a data set."""
+        if self.type not in _BLOCK_CODES:
+            return "ASC"
+        name = f"{_DATA_SET_CODES[self.type]}{self.length}"
+        if self.byte_order == _SWAPPED and self.length > 8:
+            return f"S{name}"
+        return f"I{name}" if self.type == _REAL else name
+
+    def _encode(self, numbers: list[float]) -> str | bytes:
         if self.type in _BLOCK_CODES:
             return self._pack(numbers)
         if self.type in _DIGIT_FORMATS:
@@ -139,11 +161,14 @@ class Numbers:
         return numbers
 
 
-def add_format_commands(instrument: "Instrument") -> None:
+def add_format_commands(instrument: "Instrument", *, data_sets: bool = False) -> None:
     """Add the FORMat commands, with which each client chooses how it gets lists of numbers.
 
     The queries of the program have to return context.format.encode(numbers) then. A client that
     sends *RST gets text again.
+
+    With data_sets=True, clients can also ask for the units and more with FORMat:DINTerchange ON.
+    The queries have to describe the numbers for this: context.format.encode(numbers, data_set).
     """
 
     types = Choice(*_BLOCK_CODES, *_MAX_DIGITS)
@@ -163,3 +188,14 @@ def add_format_commands(instrument: "Instrument") -> None:
     @instrument.command("FORMat:BORDer?")
     async def get_byte_order(context: "Context") -> Word:
         return context.format.byte_order
+
+    if not data_sets:
+        return
+
+    @instrument.command("FORMat:DINTerchange", Boolean())
+    async def set_data_sets(context: "Context", is_enabled: bool) -> None:
+        context.format.has_data_sets = is_enabled
+
+    @instrument.command("FORMat:DINTerchange?")
+    async def has_data_sets(context: "Context") -> bool:
+        return context.format.has_data_sets
