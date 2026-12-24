@@ -3,6 +3,7 @@ import http.client
 import signal
 import socket
 import ssl
+from pathlib import Path
 
 import h2.connection
 import h2.events
@@ -11,26 +12,31 @@ import trustme
 
 from lxi_host.identification import Identification, NetworkInterface
 from lxi_host.web import WebApp
+from lxi_host.web.app import Send
+from lxi_host.web.forms import Message, Receive
 from lxi_host.web.server import WebServer
 
 
 @pytest.fixture
-def client_context(authority):
+def client_context(authority: trustme.CA) -> ssl.SSLContext:
     context = ssl.create_default_context()
     authority.configure_trust(context)
     return context
 
 
-def identify():
+def identify() -> Identification:
     return Identification("Maker", "Model 1", "42", "1.0", [NetworkInterface()])
 
 
-async def get(port, path, context, host="127.0.0.1"):
-    def request():
+async def get(
+    port: int, path: str, context: ssl.SSLContext, host: str = "127.0.0.1"
+) -> tuple[int, int, bytes, str | None]:
+    def request() -> tuple[int, int, bytes, str | None]:
         connection = http.client.HTTPSConnection(host, port, timeout=10, context=context)
         try:
             connection.request("GET", path)
             response = connection.getresponse()
+            assert isinstance(connection.sock, ssl.SSLSocket)
             return response.status, response.version, response.read(), connection.sock.version()
         finally:
             connection.close()
@@ -38,8 +44,8 @@ async def get(port, path, context, host="127.0.0.1"):
     return await asyncio.to_thread(request)
 
 
-def test_pages_with_https(files, client_context):
-    async def main():
+def test_pages_with_https(files: tuple[Path, Path], client_context: ssl.SSLContext) -> None:
+    async def main() -> None:
         server = WebServer(WebApp(identify), *files, "127.0.0.1", 0, redirect_port=0)
         handler = signal.getsignal(signal.SIGINT)
         await server.start()
@@ -59,8 +65,8 @@ def test_pages_with_https(files, client_context):
     asyncio.run(main())
 
 
-def test_tls_versions(files, client_context):
-    async def main():
+def test_tls_versions(files: tuple[Path, Path], client_context: ssl.SSLContext) -> None:
+    async def main() -> None:
         server = WebServer(WebApp(identify), *files, "127.0.0.1", 0, redirect_port=0)
         assert server._create_ssl_context().minimum_version is ssl.TLSVersion.TLSv1_2
         await server.start()
@@ -74,8 +80,10 @@ def test_tls_versions(files, client_context):
     asyncio.run(main())
 
 
-def test_close_ends_idle_connections_and_the_port_is_free_again(files, client_context):
-    async def main():
+def test_close_ends_idle_connections_and_the_port_is_free_again(
+    files: tuple[Path, Path], client_context: ssl.SSLContext
+) -> None:
+    async def main() -> None:
         server = WebServer(WebApp(identify), *files, "127.0.0.1", 0, redirect_port=0)
         await server.start()
         port = server.port
@@ -92,8 +100,8 @@ def test_close_ends_idle_connections_and_the_port_is_free_again(files, client_co
     asyncio.run(main())
 
 
-def test_start_errors(files, tmp_path):
-    async def main():
+def test_start_errors(files: tuple[Path, Path], tmp_path: Path) -> None:
+    async def main() -> None:
         server = WebServer(WebApp(identify), *files, "127.0.0.1", 0, redirect_port=0)
         await server.start()
         try:
@@ -111,12 +119,12 @@ def test_start_errors(files, tmp_path):
     asyncio.run(main())
 
 
-def test_application_that_can_not_start(files):
-    async def app(scope, receive, send):
+def test_application_that_can_not_start(files: tuple[Path, Path]) -> None:
+    async def app(scope: Message, receive: Receive, send: Send) -> None:
         await receive()
         await send({"type": "lifespan.startup.failed", "message": "broken"})
 
-    async def main():
+    async def main() -> None:
         server = WebServer(app, *files, "127.0.0.1", 0, redirect_port=0)
         with pytest.raises(RuntimeError, match="could not start"):
             await server.start()
@@ -125,7 +133,9 @@ def test_application_that_can_not_start(files):
     asyncio.run(main())
 
 
-async def get_redirect(port, target, host="127.0.0.1:80", method="GET"):
+async def get_redirect(
+    port: int, target: str, host: str | None = "127.0.0.1:80", method: str = "GET"
+) -> tuple[int | str, ...]:
     reader, writer = await asyncio.open_connection("127.0.0.1", port)
     header = f"Host: {host}\r\n" if host else ""
     version = "1.1" if host else "1.0"
@@ -137,12 +147,13 @@ async def get_redirect(port, target, host="127.0.0.1:80", method="GET"):
     return status, *location
 
 
-def test_http_leads_to_https(files, client_context):
-    async def main():
+def test_http_leads_to_https(files: tuple[Path, Path], client_context: ssl.SSLContext) -> None:
+    async def main() -> None:
         server = WebServer(WebApp(identify), *files, "127.0.0.1", 0, redirect_port=0)
         await server.start()
         try:
             port, base = server.redirect_port, f"https://127.0.0.1:{server.port}"
+            assert port is not None
             assert await get_redirect(port, "/lxi") == (307, f"{base}/lxi")
             assert await get_redirect(port, "/a%20b?c=%C3%A4&d") == (
                 307,
@@ -167,8 +178,8 @@ def test_http_leads_to_https(files, client_context):
     asyncio.run(main())
 
 
-def test_https_does_not_start_without_the_redirect(files):
-    async def main():
+def test_https_does_not_start_without_the_redirect(files: tuple[Path, Path]) -> None:
+    async def main() -> None:
         with socket.create_server(("127.0.0.1", 0)) as other:
             with socket.create_server(("127.0.0.1", 0)) as free:
                 port = free.getsockname()[1]
@@ -191,7 +202,7 @@ def test_https_does_not_start_without_the_redirect(files):
     asyncio.run(main())
 
 
-async def get_with_http2(port, path, context):
+async def get_with_http2(port: int, path: str, context: ssl.SSLContext) -> tuple[int, bytes]:
     """Send a request with a client that is independent of the server. Return status and body."""
     context.set_alpn_protocols(["h2"])
     reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=context)
@@ -200,7 +211,7 @@ async def get_with_http2(port, path, context):
     connection.initiate_connection()
     headers = {":method": "GET", ":path": path, ":scheme": "https", ":authority": "127.0.0.1"}
     connection.send_headers(1, list(headers.items()), end_stream=True)
-    status, body, is_complete = None, b"", False
+    status, body, is_complete = 0, b"", False
     while not is_complete:
         writer.write(connection.data_to_send())
         for event in connection.receive_data(await reader.read(65536)):
@@ -214,8 +225,8 @@ async def get_with_http2(port, path, context):
     return status, body
 
 
-def test_http2(files, client_context):
-    async def main():
+def test_http2(files: tuple[Path, Path], client_context: ssl.SSLContext) -> None:
+    async def main() -> None:
         server = WebServer(WebApp(identify), *files, "127.0.0.1", 0, redirect_port=None, http2=True)
         await server.start()
         try:
@@ -238,21 +249,23 @@ def test_http2(files, client_context):
 
 
 @pytest.mark.parametrize("http2", [False, True])
-def test_reload_certificate(authority, client_context, tmp_path, http2):
+def test_reload_certificate(
+    authority: trustme.CA, client_context: ssl.SSLContext, tmp_path: Path, http2: bool
+) -> None:
     paths = tmp_path / "device.crt", tmp_path / "device.key"
 
-    def write(key_type):
+    def write(key_type: trustme.KeyType) -> bytes:
         certificate = authority.issue_cert("127.0.0.1", key_type=key_type)
         certificate.cert_chain_pems[0].write_to_path(paths[0])
         certificate.private_key_pem.write_to_path(paths[1])
         return ssl.PEM_cert_to_DER_cert(paths[0].read_text())
 
-    async def connect(port):
+    async def connect(port: int) -> tuple[asyncio.StreamWriter, bytes, str]:
         reader, writer = await asyncio.open_connection("127.0.0.1", port, ssl=client_context)
         connection = writer.get_extra_info("ssl_object")
         return writer, connection.getpeercert(True), connection.selected_alpn_protocol()
 
-    async def main():
+    async def main() -> None:
         client_context.set_alpn_protocols(["h2", "http/1.1"])
         protocol = "h2" if http2 else "http/1.1"
         first = write(trustme.KeyType.ECDSA)
@@ -287,8 +300,10 @@ def test_reload_certificate(authority, client_context, tmp_path, http2):
     asyncio.run(main())
 
 
-def test_several_addresses(files, client_context, addresses):
-    async def main():
+def test_several_addresses(
+    files: tuple[Path, Path], client_context: ssl.SSLContext, addresses: list[str]
+) -> None:
+    async def main() -> None:
         server = WebServer(WebApp(identify), *files, addresses, 0, redirect_port=None)
         await server.start()
         try:

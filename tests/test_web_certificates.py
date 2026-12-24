@@ -1,14 +1,19 @@
 import re
+from collections.abc import Sequence
 from copy import replace
+from pathlib import Path
+from typing import Protocol
 
 import pytest
 import xmlschema
 from test_certificate_store import Authority, Device
+from test_web import Answer, Headers, request
 from test_web import device as identify
-from test_web import request
 from test_web_api import KEY, LOGIN, Settings
 
+from lxi_host._xml import Document
 from lxi_host.certificate_documents import (
+    CertificateInfo,
     CertificateList,
     CertificateReference,
     CertificateRequest,
@@ -17,6 +22,7 @@ from lxi_host.certificate_documents import (
 from lxi_host.certificate_store import SECURITY_FUNCTION
 from lxi_host.configuration import read_schema
 from lxi_host.web import WebApp
+from lxi_host.web.forms import Message
 
 LIST = "/lxi/api/certificates"
 CSR = "/lxi/api/get-csr"
@@ -24,25 +30,40 @@ CREATE = "/lxi/api/create-certificate"
 REQUEST = CertificateRequest(dns_names=("device.local",))
 
 
+class Send(Protocol):
+    def __call__(
+        self,
+        path: str,
+        method: str = "GET",
+        document: Document | bytes = b"",
+        headers: Headers = (LOGIN,),
+    ) -> Answer: ...
+
+
 @pytest.fixture
-def send(tmp_path):
+def send(tmp_path: Path) -> Send:
     app = WebApp(identify, settings=Settings(), certificates=Device(tmp_path).store)
 
-    def send(path, method="GET", document=b"", headers=(LOGIN,)):
+    def send(
+        path: str,
+        method: str = "GET",
+        document: Document | bytes = b"",
+        headers: Headers = (LOGIN,),
+    ) -> Answer:
         body = document if isinstance(document, bytes) else document.to_xml()
-        messages = [{"type": "http.request", "body": body}]
+        messages: list[Message] = [{"type": "http.request", "body": body}]
         return request(app, path, method, headers=headers, messages=messages)
 
     return send
 
 
-def entries(send):
+def entries(send: Send) -> Sequence[CertificateInfo]:
     status, headers, body = send(LIST)
     assert (status, headers["content-type"]) == (200, "application/xml")
     return CertificateList.from_xml(body).certificates
 
 
-def test_certificate_of_an_authority(send):
+def test_certificate_of_an_authority(send: Send) -> None:
     status, headers, csr = send(CSR, document=REQUEST)
     assert (status, headers["content-type"]) == (200, "application/pkcs10")
     assert headers["content-transfer-encoding"] == "base64"
@@ -59,7 +80,7 @@ def test_certificate_of_an_authority(send):
     assert [entry.type for entry in entries(send)] == ["IDevID"]
 
 
-def test_enable_and_disable(send):
+def test_enable_and_disable(send: Send) -> None:
     guids = []
     for _ in range(2):
         status, _, body = send(CREATE, "PUT", REQUEST)
@@ -73,7 +94,7 @@ def test_enable_and_disable(send):
     assert (status, b"at least one certificate" in body) == (400, True)
 
 
-def test_refused(send):
+def test_refused(send: Send) -> None:
     assert send(f"{LIST}/IDevID", "DELETE")[0] == 400
     assert send(LIST, "POST", b"nonsense")[0] == 400
     assert send(LIST, "POST", b" " * ((1 << 20) + 1))[0] == 400
@@ -83,7 +104,7 @@ def test_refused(send):
     assert send(f"{LIST}/../other")[0] == 404
 
 
-def test_client_learns_the_algorithms(send):
+def test_client_learns_the_algorithms(send: Send) -> None:
     status, _, body = send(CSR, document=CertificateRequest(signature_algorithm=""))
     assert status == 400
     schema = read_served_schema(send, "/lxi/schemas/LXIProblemDetails/1.0")
@@ -92,7 +113,7 @@ def test_client_learns_the_algorithms(send):
     assert b"<Instance>1.2.840.10045.4.3.2,1.2.840.10045.4.3.3<" in body
 
 
-def test_identification_names_the_algorithms():
+def test_identification_names_the_algorithms() -> None:
     name, algorithms = SECURITY_FUNCTION.options[0]
     assert name == "CryptoSuites"
     document = replace(identify(), extended_functions=[SECURITY_FUNCTION]).to_xml("http://device")
@@ -100,7 +121,7 @@ def test_identification_names_the_algorithms():
     assert algorithms == "1.2.840.10045.4.3.2,1.2.840.10045.4.3.3"
 
 
-def read_served_schema(send, path):
+def read_served_schema(send: Send, path: str) -> xmlschema.XMLSchema:
     return xmlschema.XMLSchema(send(path, headers=())[2].decode())
 
 
@@ -114,18 +135,18 @@ def read_served_schema(send, path):
         (f"{LIST}/IDevID/enabled", "DELETE", "GET, HEAD, PUT"),
     ],
 )
-def test_methods(send, path, method, allowed):
+def test_methods(send: Send, path: str, method: str, allowed: str) -> None:
     status, headers, _ = send(path, method)
     assert (status, headers["allow"]) == (405, allowed)
 
 
 @pytest.mark.parametrize("path", [LIST, CSR, CREATE, f"{LIST}/IDevID", f"{LIST}/IDevID/enabled"])
-def test_password_is_needed(send, path):
+def test_password_is_needed(send: Send, path: str) -> None:
     assert send(path, headers=())[0] == 401
     assert send(path, headers=(KEY,))[0] != 401
 
 
-def test_other_websites_can_not_change_anything(send):
+def test_other_websites_can_not_change_anything(send: Send) -> None:
     headers = (LOGIN, (b"sec-fetch-site", b"cross-site"))
     assert send(LIST, "POST", headers=headers)[0] == 403
 
@@ -133,11 +154,14 @@ def test_other_websites_can_not_change_anything(send):
 @pytest.mark.parametrize(
     "document", [CertificateList, CertificateReference, CertificateRequest, Literals]
 )
-def test_schemas(send, document):
+def test_schemas(
+    send: Send,
+    document: type[CertificateList | CertificateReference | CertificateRequest | Literals],
+) -> None:
     assert send(document.schema_path(), headers=())[2] == read_schema(document)
 
 
-def test_certificates_need_the_settings(tmp_path):
+def test_certificates_need_the_settings(tmp_path: Path) -> None:
     store = Device(tmp_path).store
     with pytest.raises(ValueError, match="need the settings"):
         WebApp(identify, certificates=store)
