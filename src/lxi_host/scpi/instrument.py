@@ -2,6 +2,7 @@
 
 import inspect
 import re
+import weakref
 from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import astuple, dataclass, field
 from itertools import product
@@ -14,6 +15,7 @@ from .lock import add_lock_commands
 from .macros import Macros, add_macro_commands
 from .memory import add_memory_commands
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
+from .password import add_password_commands
 from .status import (
     Conditions,
     Operation,
@@ -90,6 +92,7 @@ class Command:
         handler: Handler,
         is_background: bool = False,
         ignores_lock: bool = False,
+        is_protected: bool = False,
     ) -> None:
         self.pattern = pattern
         self.handler = handler
@@ -97,6 +100,8 @@ class Command:
         self.is_background = is_background
         self.ignores_lock = ignores_lock or self.is_query
         """Whether clients can use it while another client has locked the instrument."""
+        self.is_protected = is_protected
+        """Whether a client needs the password first."""
         if self.is_query and is_background:
             raise ValueError(f"{pattern}: a query can't run in the background")
         self._parameters = parameters
@@ -193,6 +198,8 @@ class Instrument:
         """See add_status_register()."""
         self.reset_functions: list[Callable[[], Awaitable[None]]] = []
         """The library calls them before the function that the program has for *RST."""
+        self.unlocked_clients: weakref.WeakSet[Status] = weakref.WeakSet()
+        """The status of each client that has sent the password. See add_password_commands()."""
         self._commands: list[Command] = []
         self.command("*IDN?")(_identify)
         add_system_commands(self)
@@ -211,6 +218,7 @@ class Instrument:
         *parameters: Parameter,
         background: bool = False,
         ignores_lock: bool = False,
+        protected: bool = False,
     ) -> Callable[[Handler], Handler]:
         """Call the decorated coroutine function when a client sends this command.
 
@@ -229,7 +237,8 @@ class Instrument:
         meantime, and wait for the end with *OPC, *OPC? or *WAI.
 
         Queries, and commands with ignores_lock=True, also work while another client has locked the
-        instrument, see add_lock_commands().
+        instrument, see add_lock_commands(). With protected=True, clients have to send a password
+        first, see add_password_commands().
 
         Commands of different clients run at the same time, so the function has to use a lock
         where the hardware needs one. It must not block: use asyncio.to_thread() for blocking code.
@@ -238,7 +247,7 @@ class Instrument:
         def register(handler: Handler) -> Handler:
             if not inspect.iscoroutinefunction(handler):
                 raise TypeError(f"The function for {pattern} must be defined with async def")
-            command = Command(pattern, parameters, handler, background, ignores_lock)
+            command = Command(pattern, parameters, handler, background, ignores_lock, protected)
             for other in self._commands:
                 if shared := command.spellings & other.spellings:
                     raise ValueError(f"{pattern} and {other.pattern} share {min(shared)}")
@@ -294,6 +303,18 @@ class Instrument:
         """
         add_memory_commands(self, settings, count, {} if memories is None else memories)
 
+    def add_password_commands(
+        self,
+        check_password: Callable[[str], Awaitable[bool]],
+        change_password: Callable[[str], Awaitable[None]] | None = None,
+    ) -> None:
+        """Let clients use the commands with protected=True after SYSTem:PASSword.
+
+        The first function returns whether the password is right. With the second one, clients can
+        also change it. Without encryption, everyone in the network can read the password.
+        """
+        add_password_commands(self, check_password, change_password)
+
     def find(self, header: str) -> tuple[Command, tuple[int, ...]]:
         """Return the command for a complete header, and its numeric suffixes."""
         for command in self._commands:
@@ -301,6 +322,11 @@ class Instrument:
             if suffixes is not None:
                 return command, suffixes
         raise ScpiError(-113, header)
+
+    def check_access(self, command: Command, client: Status) -> None:
+        """Raise a ScpiError if the client may not use the command now."""
+        if command.is_protected and client not in self.unlocked_clients:
+            raise ScpiError(-203, "it needs the password")
 
     def find_limits(self, header: str, names: list[str]) -> list[float]:
         """Return the limits for a query such as VOLT? MAX, from the command that sets the value.
