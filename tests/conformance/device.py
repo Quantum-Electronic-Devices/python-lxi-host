@@ -11,7 +11,7 @@ from lxi_host.discovery import Announcement, Service, identity_entries
 from lxi_host.hislip import HislipServer
 from lxi_host.identification import ExtendedFunction, Identification, NetworkInterface
 from lxi_host.scpi import Identity, Instrument
-from lxi_host.web import WebApp
+from lxi_host.web import NetworkSettings, WebApp
 from lxi_host.web.server import WebServer
 
 IDENTITY = Identity("Example Maker", "Model 1", serial_number="42", firmware="1.0")
@@ -39,6 +39,24 @@ async def set_indicator(is_on: bool) -> None:
     print("The indicator is", "on" if is_on else "off")
 
 
+class Network:
+    """Keeps the settings, but doesn't change the computer."""
+
+    def __init__(self) -> None:
+        self._settings = NetworkSettings("example", "Example device", is_automatic=True)
+
+    async def read(self) -> NetworkSettings:
+        return self._settings
+
+    async def apply(self, settings: NetworkSettings) -> None:
+        self._settings = settings
+
+
+async def check_password(user: str, password: str) -> bool:
+    """Nobody has to log in for the validator."""
+    return False
+
+
 async def main() -> None:
     address, certificate, key = sys.argv[1:]
     entries = identity_entries("Example Maker", "Model 1", "42", "1.0")
@@ -51,7 +69,12 @@ async def main() -> None:
         "Example Maker Model 1 - 42", "example", [address], services, interfaces=[address]
     )
     await announcement.start()
-    app = WebApp(lambda: identify(address, announcement), set_indicator=set_indicator)
+    app = WebApp(
+        lambda: identify(address, announcement),
+        set_indicator=set_indicator,
+        network=Network(),
+        check_password=check_password,
+    )
     await HislipServer({"hislip0": Instrument(IDENTITY)}).start()
     await WebServer(app, Path(certificate), Path(key)).start()
     await asyncio.Event().wait()
