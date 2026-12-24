@@ -181,7 +181,10 @@ def test_units_without_multipliers(unit, text, value):
         ("dBm", "0 W", -222),
         ("dBm", "-1 MW", -222),
         ("PCT", "50 MPCT", -131),
-        ("W", "3 DBM", -131),
+        ("V", "3 DBM", -131),
+        ("CEL", "1 KCEL", -131),
+        ("W", "1E30 DBM", -222),
+        ("W", "9.8E37 DBM", -222),
     ],
 )
 def test_wrong_logarithmic_numbers(unit, text, error):

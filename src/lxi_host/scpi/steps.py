@@ -65,7 +65,7 @@ def add_step_commands(instrument: "Instrument", pattern: str, step: Step, unit: 
     # A step of 3 dB is a change of 3 dBm
     unit = "DB" if unit.upper().startswith("DB") else unit
 
-    @instrument.command(f"{pattern}:STEP[:INCRement]", Number(unit, minimum=0))
+    @instrument.command(f"{pattern}:STEP[:INCRement]", Number(unit, 0, is_difference=True))
     async def set_increment(context: "Context", value: float) -> None:
         step.increment = value
 

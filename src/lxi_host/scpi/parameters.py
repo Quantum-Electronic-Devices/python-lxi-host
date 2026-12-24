@@ -11,6 +11,7 @@ from ..timestamps import TimeSeries, Timestamped
 from .calculations import calculate
 from .errors import ScpiError
 from .parser import MAX_MNEMONIC_LENGTH
+from .quantities import LOGARITHMIC_UNITS, convert, find_related_units, normalize_unit
 
 if TYPE_CHECKING:
     from .steps import Step
@@ -49,16 +50,9 @@ _MULTIPLIERS = {
     "F": "1E-15",
     "A": "1E-18",
 }
-# The linear unit, the value of 0 dB in it, and the factor: 10 for a power, 20 for an amplitude
-_LOGARITHMIC_UNITS = {
-    "DBM": ("W", "1E-3", 10),
-    "DBW": ("W", "1", 10),
-    "DBUW": ("W", "1E-6", 10),
-    "DBV": ("V", "1", 20),
-    "DBMV": ("V", "1E-3", 20),
-    "DBUV": ("V", "1E-6", 20),
-}
-_UNITS_WITHOUT_MULTIPLIER = {*_LOGARITHMIC_UNITS, "DB", "PCT", "PPM"}
+_UNITS_WITHOUT_MULTIPLIER = LOGARITHMIC_UNITS | {"DB", "PCT", "PPM", "CEL", "FAR", "MIN", "HR"}
+# A limit still counts as valid after it was converted into another unit and back
+_TOLERANCE = 1e-12
 
 
 class Parameter(Protocol):
@@ -90,8 +84,9 @@ def split_mnemonic(mnemonic: str) -> tuple[str, str]:
 class Number:
     """A decimal number, with an optional unit such as W. The value is in that unit.
 
-    If the unit is logarithmic, such as DBM, clients can also use the linear one, such as W. The
-    value is still in the logarithmic unit.
+    Clients can also use a related unit, and the value is converted: W and DBM, V and DBV, A and
+    DBA, K, CEL and FAR, RAD and DEG, or S, MIN and HR. Set is_difference for a number such as
+    the width of a step, because 5 K more is not the same as 5 K.
 
     The client can write MINimum, MAXimum and DEFault if the matching value is given here. It can
     also write INFinity if the maximum is math.inf, NINFinity if the minimum is -math.inf, and NAN
@@ -106,6 +101,7 @@ class Number:
     optional: bool = False
     allow_nan: bool = False
     step: "Step | None" = None
+    is_difference: bool = False
 
     @property
     def syntax(self) -> str:
@@ -113,28 +109,43 @@ class Number:
 
     def parse(self, text: str) -> float:
         text = text.upper()
+        unit = own_unit = normalize_unit(self.unit)
         if match := _NUMBER.fullmatch(text):
-            value = self._read(**match.groupdict(default="0"))
+            number, unit = self._read(**match.groupdict(default="0"))
         elif match := _NON_DECIMAL.fullmatch(text):
-            value = _read_non_decimal(match[1], match[2])
+            number = _read_non_decimal(match[1], match[2])
         elif text.startswith("("):
-            value = float(calculate(text, self._find_term))
+            number = calculate(text, self._find_term)
         elif text == "NAN" and self.allow_nan:
             return math.nan
-        elif math.isinf(value := self._named_value(text)):
-            return value
-        if abs(value) == LIMIT and math.copysign(math.inf, value) in (self.minimum, self.maximum):
+        else:
+            value = self._named_value(text)
+            return value if math.isinf(value) else self._check(value, text)
+        infinity = math.copysign(math.inf, number)
+        if abs(float(number)) == LIMIT and infinity in (self.minimum, self.maximum):
             # SCPI writes infinity this way
-            return math.copysign(math.inf, value)
-        if (
-            abs(value) > LIMIT
-            or (self.minimum is not None and value < self.minimum)
-            or (self.maximum is not None and value > self.maximum)
-        ):
+            return infinity
+        if unit == own_unit:
+            return self._check(float(number), text)
+        try:
+            value = float(convert(number, unit, own_unit))
+        except ArithmeticError:
+            raise ScpiError(-222, text) from None
+        for limit in (self.minimum, self.maximum):
+            if limit is not None and math.isclose(value, limit, rel_tol=_TOLERANCE):
+                return limit
+        return self._check(value, text)
+
+    def _check(self, value: float, text: str) -> float:
+        minimum = -LIMIT if self.minimum is None else max(self.minimum, -LIMIT)
+        maximum = LIMIT if self.maximum is None else min(self.maximum, LIMIT)
+        # Not a number is refused too
+        if not minimum <= value <= maximum:
             raise ScpiError(-222, text)
         return value
 
-    def _read(self, sign: str, mantissa: str, exponent: str, suffix: str) -> float:
+    def _read(self, sign: str, mantissa: str, exponent: str, suffix: str) -> tuple[Decimal, str]:
+        """Return the number and its unit."""
         # Without the leading zeros, because int() and some versions of Decimal refuse long numbers
         whole, _, fraction = mantissa.partition(".")
         digits = (whole + fraction).lstrip("0") or "0"
@@ -146,16 +157,14 @@ class Number:
         shift = (-int(power) if exponent.startswith("-") else int(power)) - len(fraction)
         # Decimal gives exactly 0.02 for 20 mW, and float could give a neighbour of it
         number = Decimal(f"{sign}{digits}E{shift}")
-        # IEEE 488.2 has both names for the same unit
-        unit = self.unit.upper().replace("DBMW", "DBM")
-        suffix = suffix.replace("DBMW", "DBM")
-        if unit in _LOGARITHMIC_UNITS and suffix not in ("", unit):
-            linear_unit, reference, factor = _LOGARITHMIC_UNITS[unit]
-            ratio = number * _multiplier(suffix, linear_unit) / Decimal(reference)
-            if ratio <= 0:
-                raise ScpiError(-222, f"the number of {linear_unit} must be above 0")
-            return float(factor * ratio.log10())
-        return float(number * _multiplier(suffix, unit))
+        unit = normalize_unit(self.unit)
+        suffix = normalize_unit(suffix)
+        if not self.is_difference:
+            for related_unit in find_related_units(unit):
+                if _split_suffix(suffix, related_unit) is not None:
+                    unit = related_unit
+                    break
+        return number * _multiplier(suffix, unit), unit
 
     def find_limit(self, name: str) -> float:
         """Return the value of MINimum, MAXimum or DEFault, or raise a ScpiError."""
@@ -195,11 +204,11 @@ class Number:
         raise ScpiError(-120, text)
 
 
-def _read_non_decimal(base: str, digits: str) -> float:
+def _read_non_decimal(base: str, digits: str) -> Decimal:
     if len(digits) > _MAX_DIGITS:
         raise ScpiError(-124)
     try:
-        return float(int(digits, _BASES[base]))
+        return Decimal(int(digits, _BASES[base]))
     except ValueError:
         raise ScpiError(-121, digits) from None
 
@@ -211,16 +220,22 @@ def _multiplier(suffix: str, unit: str) -> Decimal:
         raise ScpiError(-134, suffix)
     if not unit:
         raise ScpiError(-138, suffix)
-    prefix = suffix.removesuffix(unit)
-    if (
-        not suffix.endswith(unit)
-        or prefix not in _MULTIPLIERS
-        or (prefix and unit in _UNITS_WITHOUT_MULTIPLIER)
-    ):
+    prefix = _split_suffix(suffix, unit)
+    if prefix is None:
         raise ScpiError(-131, suffix)
     if prefix == "M" and unit in ("HZ", "OHM"):
         prefix = "MA"
     return Decimal(_MULTIPLIERS[prefix])
+
+
+def _split_suffix(suffix: str, unit: str) -> str | None:
+    """Return the multiplier before the unit, or None if the suffix is not for this unit."""
+    if not suffix.endswith(unit):
+        return None
+    prefix = suffix.removesuffix(unit)
+    if prefix not in _MULTIPLIERS or (prefix and unit in _UNITS_WITHOUT_MULTIPLIER):
+        return None
+    return prefix
 
 
 @dataclass(frozen=True)
