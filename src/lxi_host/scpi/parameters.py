@@ -8,6 +8,7 @@ from typing import TYPE_CHECKING, Any, Protocol
 
 from ..clock import format_time
 from ..timestamps import TimeSeries, Timestamped
+from .calculations import calculate
 from .errors import ScpiError
 from .parser import MAX_MNEMONIC_LENGTH
 
@@ -94,7 +95,8 @@ class Number:
 
     The client can write MINimum, MAXimum and DEFault if the matching value is given here. It can
     also write INFinity if the maximum is math.inf, NINFinity if the minimum is -math.inf, and NAN
-    if allow_nan is True. With a step, it can write UP and DOWN.
+    if allow_nan is True. With a step, it can write UP and DOWN. Calculations such as (MAX/2) work
+    too.
     """
 
     unit: str = ""
@@ -115,6 +117,8 @@ class Number:
             value = self._read(**match.groupdict(default="0"))
         elif match := _NON_DECIMAL.fullmatch(text):
             value = _read_non_decimal(match[1], match[2])
+        elif text.startswith("("):
+            value = float(calculate(text, self._find_term))
         elif text == "NAN" and self.allow_nan:
             return math.nan
         elif math.isinf(value := self._named_value(text)):
@@ -159,6 +163,13 @@ class Number:
         if value is None:
             raise ScpiError(-108, name)
         return value
+
+    def _find_term(self, name: str) -> Decimal:
+        """Return the value of MINimum, MAXimum or DEFault in a calculation."""
+        value = self._find_name(name)
+        if value is None:
+            raise ScpiError(-171, name)
+        return Decimal(str(value))
 
     def _find_name(self, text: str) -> float | None:
         names = {

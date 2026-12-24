@@ -50,6 +50,8 @@ MESSAGES = {
     -230: "Data corrupt or stale",
     -240: "Hardware error",
     -241: "Hardware missing",
+    -260: "Expression error",
+    -261: "Math error in expression",
     -291: "Out of memory",
     -292: "Referenced name does not exist",
     -293: "Referenced name already exists",
