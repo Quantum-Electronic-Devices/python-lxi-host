@@ -344,6 +344,20 @@ async def set_trace(context, voltages):
 Each `Number` can also be a calculation, such as `SOUR:VOLT (2*0.4+0.1)`. Clients can use related units, such
 as `DBUV` for a `Number("V")`, and the function gets the value in V.
 
+With `add_format_commands(instrument, data_sets=True)`, clients can send `FORMat:DINTerchange ON` to also get
+the units and the time of each number:
+
+```python
+from lxi_host.scpi import DataSet, Dimension
+
+TRACE = DataSet((Dimension("X", "S", step=1e-6), Dimension("Y", "V")), name="Trace")
+
+
+@instrument.command("TRACe:DATA?")
+async def get_trace(context):
+    return context.format.encode(await hardware.read_trace(), TRACE)
+```
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 

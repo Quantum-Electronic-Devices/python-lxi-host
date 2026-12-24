@@ -348,6 +348,10 @@ class ArbitraryText(str):
     """
 
 
+class Expression(str):
+    """An answer in parentheses that can contain a block. Each character stands for one byte."""
+
+
 def quote(text: str) -> str:
     """Return the text as a string in double quotes, for the answer of a query."""
     return '"' + text.replace('"', '""') + '"'
@@ -360,6 +364,8 @@ def format_value(value: Any) -> str:
     """
     if isinstance(value, Word):
         return value.short
+    if isinstance(value, Expression):
+        return value
     if isinstance(value, str):
         # Only a block can contain other characters
         return value.encode("ascii", "replace").decode("ascii")

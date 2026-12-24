@@ -1,6 +1,7 @@
 """SCPI commands: from the text of a program message to a call of a Python coroutine."""
 
 from .channels import ChannelList
+from .datasets import DataSet, Dimension
 from .errors import ErrorQueue, ScpiError
 from .expressions import NumericList
 from .formats import NumberFormat, Numbers, add_format_commands
@@ -20,6 +21,8 @@ __all__ = [
     "ChannelList",
     "Choice",
     "Context",
+    "DataSet",
+    "Dimension",
     "ErrorQueue",
     "Identity",
     "Instrument",
