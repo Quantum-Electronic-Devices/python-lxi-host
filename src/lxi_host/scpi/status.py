@@ -12,6 +12,7 @@ from enum import IntFlag
 from typing import TYPE_CHECKING
 
 from .errors import ErrorQueue, ScpiError
+from .operations import PendingOperations
 from .parameters import Number
 
 if TYPE_CHECKING:
@@ -158,6 +159,7 @@ class Status:
         # A new client has not seen yet that the instrument was switched on
         self.events = Event.POWER_ON
         self.event_enable = 0
+        self.pending = PendingOperations(self._note_completion)
         self.service_request_enable = 0
         self.on_service_request: Callable[[], None] | None = None
         """Called when the client should look at its status byte. A server sets it."""
@@ -207,6 +209,10 @@ class Status:
         self.events |= _EVENT_OF_HUNDRED.get(-error.number // 100, Event.DEVICE_ERROR)
         self.update()
 
+    def _note_completion(self) -> None:
+        # The queue passes it on to the event register
+        self.errors.push(ScpiError(-800))
+
     @property
     def byte(self) -> int:
         """The answer to *STB?."""
@@ -236,6 +242,7 @@ class Status:
 
     def clear(self) -> None:
         self.errors.clear()
+        self.pending.drop_request()
         self.events = Event(0)
         self.operation.events = 0
         self.questionable.events = 0
@@ -331,17 +338,15 @@ def add_status_commands(instrument: "Instrument") -> None:
     async def status_byte(context: "Context") -> int:
         return context.status.byte
 
-    # A client's commands run one after the other, so all earlier ones are complete by now
-
     @instrument.command("*OPC")
     async def note_completion(context: "Context") -> None:
-        # The queue passes it on to the event register
-        context.errors.push(ScpiError(-800))
+        context.status.pending.request_completion()
 
     @instrument.command("*OPC?")
     async def is_complete(context: "Context") -> int:
+        await context.status.pending.wait()
         return 1
 
     @instrument.command("*WAI")
     async def wait(context: "Context") -> None:
-        pass
+        await context.status.pending.wait()

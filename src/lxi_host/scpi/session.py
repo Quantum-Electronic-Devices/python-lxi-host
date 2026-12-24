@@ -1,9 +1,10 @@
 """The connection of one client to an instrument."""
 
 import logging
+from typing import Any
 
 from .errors import ErrorQueue, ScpiError
-from .instrument import Context, Instrument
+from .instrument import Command, Context, Instrument
 from .parameters import ArbitraryText, format_value
 from .parser import Unit, parse
 from .status import Status
@@ -35,6 +36,7 @@ class Session:
         there is no answer. Errors and settings are kept.
         """
         self._clears += 1
+        self.status.pending.device_clear()
 
     async def execute(self, message: str) -> str | None:
         """Run the commands of a message in order. Return the answers, or None if there are none.
@@ -70,14 +72,32 @@ class Session:
             return format_value(self.instrument.find_limits(unit.header, unit.parameters))
         values = command.parse(unit.parameters)
         context = Context(self.instrument, self.user, self.status, suffixes)
+        if command.pattern == "*RST":
+            self.status.pending.drop_request()
+        if command.is_background:
+            self.status.pending.start(self._run_in_background(command, context, values))
+            return None
+        return await _call(command, context, values)
+
+    async def _run_in_background(
+        self, command: Command, context: Context, values: list[Any]
+    ) -> None:
         try:
-            result = await command.handler(context, *values)
-            if not command.is_query:
-                return None
-            return result if isinstance(result, ArbitraryText) else format_value(result)
-        except ScpiError:
-            raise
-        except Exception as error:
-            # The client must not see internals, and one bad command must not end the connection.
-            _logger.exception("The command %s failed", command.pattern)
-            raise ScpiError(-300, command.pattern) from error
+            await _call(command, context, values)
+        except ScpiError as error:
+            self.errors.push(error)
+
+
+async def _call(command: Command, context: Context, values: list[Any]) -> str | None:
+    """Return the answer of a query, or None. All errors become a ScpiError."""
+    try:
+        result = await command.handler(context, *values)
+        if not command.is_query:
+            return None
+        return result if isinstance(result, ArbitraryText) else format_value(result)
+    except ScpiError:
+        raise
+    except Exception as error:
+        # The client must not see internals, and one bad command must not end the connection.
+        _logger.exception("The command %s failed", command.pattern)
+        raise ScpiError(-300, command.pattern) from error
