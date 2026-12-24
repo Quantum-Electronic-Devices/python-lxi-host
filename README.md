@@ -289,6 +289,44 @@ encryption nor a login. Its locks keep out only other VXI-11 clients.
 A command that is running is never cut off by its client, neither by a lost connection nor by a
 device clear. A device clear only drops the commands that have not started yet.
 
+## Discovery
+
+`Announcement` announces the services of the device on the network. If another device already uses a
+name, or takes it later, the device gets another one, such as "Maker Model 1 (2)". LXI wants it to
+use the new names again after a restart, so the program stores them, for example in a file:
+
+```python
+import json
+from pathlib import Path
+
+from lxi_host.discovery import Announcement, Service, identity_entries
+
+NAMES = Path("names.json")
+
+
+def load_names():
+    if NAMES.exists():
+        return json.loads(NAMES.read_text(encoding="utf-8"))
+    return ["Maker Model 1", "model-1"]
+
+
+async def save_names(service_name, hostname):
+    # The old file stays complete if the power fails while the new one is written
+    new_file = NAMES.with_suffix(".new")
+    new_file.write_text(json.dumps([service_name, hostname]), encoding="utf-8")
+    new_file.replace(NAMES)
+
+
+entries = identity_entries("Maker", "Model 1", "42", "1.0")
+services = [Service("_lxi._tcp", 443, entries), Service("_http._tcp", 443)]
+announcement = Announcement(*load_names(), ["192.168.1.2"], services, save_names=save_names)
+await announcement.start()
+...
+await announcement.close()
+```
+
+A network reset (LCI) has to restore the default names, so delete the file then.
+
 ## Development
 
 Python 3.13 or newer on Linux or Windows.
