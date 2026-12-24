@@ -29,6 +29,7 @@ from .status import (
 )
 from .steps import add_step_commands
 from .system import add_system_commands
+from .units import Units, add_unit_commands
 
 _MAX_IDENTITY_LENGTH = 72
 
@@ -74,6 +75,9 @@ class Context:
     """How the client wants to get lists of numbers. See add_format_commands()."""
     macros: Macros = field(default_factory=Macros)
     """The macros of this client."""
+
+    units: Units = field(default_factory=Units)
+    """The units that the client has chosen. See Instrument.add_unit_commands()."""
 
     @property
     def errors(self) -> ErrorQueue:
@@ -168,23 +172,19 @@ class Command:
             header += f"[{node}]" if bracket else node
         return header + "?" * self.is_query
 
-    def parse(self, texts: list[str], number_format: NumberFormat) -> list[Any]:
+    def parse(self, texts: list[str], number_format: NumberFormat, units: Units) -> list[Any]:
         """Return the values of the parameters. Optional ones that are missing are left out."""
         if len(texts) < self._required:
             raise ScpiError(-109)
         count = len(self._parameters)
         last = self._parameters[-1] if self._parameters else None
         if isinstance(last, Numbers) and len(texts) >= count:
-            values = self._parse_each(texts[: count - 1])
-            return [*values, last.parse_all(texts[count - 1 :], number_format)]
+            values = units.parse(self._parameters, texts[: count - 1])
+            unit = units.find(last.unit)
+            return [*values, last.parse_all(texts[count - 1 :], number_format, unit)]
         if len(texts) > count:
             raise ScpiError(-108, texts[count])
-        return self._parse_each(texts)
-
-    def _parse_each(self, texts: list[str]) -> list[Any]:
-        return [
-            parameter.parse(text) for parameter, text in zip(self._parameters, texts, strict=False)
-        ]
+        return units.parse(self._parameters, texts)
 
 
 class Instrument:
@@ -213,6 +213,8 @@ class Instrument:
             command.ignores_lock = True
         self.lock_owner: Status | None = None
         """The status of the client that has locked the instrument. See add_lock_commands()."""
+        self.default_units: dict[str, str] = {}
+        """The units of the clients that have not chosen others. See add_unit_commands()."""
 
     def command(
         self,
@@ -327,6 +329,27 @@ class Instrument:
         By default, it is the clock of the computer. With set_time, clients can also set the clock.
         """
         add_clock_commands(self, get_time, set_time)
+
+    def add_unit_commands(self, *units: str) -> None:
+        """Let each client choose its units with commands such as UNIT:POWer (SCPI-99, chapter 25).
+
+        There is a command for the quantity of each unit given here, and these are the units that
+        apply until the client chooses others, or sends *RST. With "DBM" and "CEL", clients write
+        and read each power in dBm and each temperature in degree Celsius.
+
+        The functions still get each Number, and the Numbers of a list, in the unit of the
+        parameter. They also answer in this unit if there is a command that sets the same value:
+        the library converts the answer of SOURce:POWer? as SOURce:POWer needs it. All other
+        queries, and those that use context.format, have to return context.units.convert(2.5, "W").
+        """
+        self.default_units.update(add_unit_commands(self, units))
+
+    def find_setting(self, header: str) -> tuple[Parameter, ...]:
+        """Return the parameters of the command that sets what this query returns."""
+        try:
+            return self.find(header.removesuffix("?"))[0].parameters
+        except ScpiError:
+            return ()
 
     def find(self, header: str) -> tuple[Command, tuple[int, ...]]:
         """Return the command for a complete header, and its numeric suffixes."""

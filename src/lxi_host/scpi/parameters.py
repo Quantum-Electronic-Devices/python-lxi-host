@@ -107,20 +107,26 @@ class Number:
     def syntax(self) -> str:
         return "<numeric_value>"
 
-    def parse(self, text: str) -> float:
+    def parse(self, text: str, unit: str | None = None) -> float:
+        """Return the value. The unit is the one of a number without a unit, if it is another."""
         text = text.upper()
-        unit = own_unit = normalize_unit(self.unit)
+        unit = normalize_unit(self.unit) if unit is None else unit
         if match := _NUMBER.fullmatch(text):
-            number, unit = self._read(**match.groupdict(default="0"))
+            number, unit = self._read(unit, **match.groupdict(default="0"))
         elif match := _NON_DECIMAL.fullmatch(text):
             number = _read_non_decimal(match[1], match[2])
         elif text.startswith("("):
-            number = calculate(text, self._find_term)
+            number = calculate(text, lambda name: self._find_term(name, unit))
         elif text == "NAN" and self.allow_nan:
             return math.nan
         else:
             value = self._named_value(text)
             return value if math.isinf(value) else self._check(value, text)
+        return self.convert(number, unit, text)
+
+    def convert(self, number: Decimal, unit: str, text: str) -> float:
+        """Convert a number of the client from this unit into the own one, and check the limits."""
+        own_unit = normalize_unit(self.unit)
         infinity = math.copysign(math.inf, number)
         if abs(float(number)) == LIMIT and infinity in (self.minimum, self.maximum):
             # SCPI writes infinity this way
@@ -144,8 +150,10 @@ class Number:
             raise ScpiError(-222, text)
         return value
 
-    def _read(self, sign: str, mantissa: str, exponent: str, suffix: str) -> tuple[Decimal, str]:
-        """Return the number and its unit."""
+    def _read(
+        self, unit: str, sign: str, mantissa: str, exponent: str, suffix: str
+    ) -> tuple[Decimal, str]:
+        """Return the number and its unit. The given one applies if there is no suffix."""
         # Without the leading zeros, because int() and some versions of Decimal refuse long numbers
         whole, _, fraction = mantissa.partition(".")
         digits = (whole + fraction).lstrip("0") or "0"
@@ -157,7 +165,6 @@ class Number:
         shift = (-int(power) if exponent.startswith("-") else int(power)) - len(fraction)
         # Decimal gives exactly 0.02 for 20 mW, and float could give a neighbour of it
         number = Decimal(f"{sign}{digits}E{shift}")
-        unit = normalize_unit(self.unit)
         suffix = normalize_unit(suffix)
         if not self.is_difference:
             for related_unit in find_related_units(unit):
@@ -173,12 +180,14 @@ class Number:
             raise ScpiError(-108, name)
         return value
 
-    def _find_term(self, name: str) -> Decimal:
-        """Return the value of MINimum, MAXimum or DEFault in a calculation."""
+    def _find_term(self, name: str, unit: str) -> Decimal:
+        """Return the value of MINimum, MAXimum or DEFault in this unit, for a calculation."""
         value = self._find_name(name)
         if value is None:
             raise ScpiError(-171, name)
-        return Decimal(str(value))
+        number = Decimal(str(value))
+        own_unit = normalize_unit(self.unit)
+        return number if unit == own_unit else convert(number, own_unit, unit)
 
     def _find_name(self, text: str) -> float | None:
         names = {

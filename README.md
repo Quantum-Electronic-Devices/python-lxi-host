@@ -358,6 +358,20 @@ async def get_trace(context):
     return context.format.encode(await hardware.read_trace(), TRACE)
 ```
 
+With `add_unit_commands()`, clients also choose the unit of the numbers without a suffix, with `UNIT:POWer DBM`
+or `UNIT:TEMPerature K`. Give it the units that apply until then:
+
+```python
+instrument.add_unit_commands("W", "CEL")
+
+
+@instrument.command("MEASure:POWer?")
+async def measure_power(context):
+    return context.units.convert(await hardware.read_power(), "W")
+```
+
+The library converts the answer to `SOURce:POWer?` itself if there is a `SOURce:POWer` with a `Number("W")`.
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 

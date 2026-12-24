@@ -5,11 +5,13 @@ import re
 import struct
 from collections.abc import Iterable
 from dataclasses import dataclass
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from .datasets import DataSet
 from .errors import ScpiError
 from .parameters import LIMIT, Block, Boolean, Choice, Number, Word, format_value
+from .quantities import normalize_unit
 
 if TYPE_CHECKING:
     from .instrument import Context, Instrument
@@ -145,13 +147,17 @@ class Numbers:
     def syntax(self) -> str:
         return "<numeric_value>{,<numeric_value>}"
 
-    def parse(self, text: str) -> list[float]:
-        return [Number(self.unit, self.minimum, self.maximum).parse(text)]
+    def parse(self, text: str, unit: str | None = None) -> list[float]:
+        return [Number(self.unit, self.minimum, self.maximum).parse(text, unit)]
 
-    def parse_all(self, texts: list[str], number_format: NumberFormat) -> list[float]:
+    def parse_all(self, texts: list[str], number_format: NumberFormat, unit: str) -> list[float]:
+        """Return the numbers. The unit is the one of a number without a unit."""
         if len(texts) > 1 or not re.match("#[0-9]", texts[0]):
-            return [number for text in texts for number in self.parse(text)]
+            return [number for text in texts for number in self.parse(text, unit)]
         numbers = number_format.decode(Block().parse(texts[0]))
+        if unit != normalize_unit(self.unit):
+            item = Number(self.unit, self.minimum, self.maximum)
+            return [item.convert(Decimal(number), unit, str(number)) for number in numbers]
         minimum = -LIMIT if self.minimum is None else self.minimum
         maximum = LIMIT if self.maximum is None else self.maximum
         for number in numbers:

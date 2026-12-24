@@ -7,9 +7,10 @@ from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat
 from .instrument import Command, Context, Instrument
 from .macros import Macros
-from .parameters import ArbitraryText, Number, format_value
+from .parameters import ArbitraryText, Number, Parameter, format_value
 from .parser import Unit, parse
 from .status import Status
+from .units import Units
 
 _logger = logging.getLogger(__name__)
 
@@ -24,6 +25,7 @@ class Session:
         self.instrument = instrument
         self.user = user
         self.format = NumberFormat()
+        self.units = Units(instrument.default_units)
         self.status = Status(instrument.operation, instrument.questionable, instrument.registers)
         self.macros = Macros()
         self._clears = 0
@@ -81,27 +83,33 @@ class Session:
             raise ScpiError(-203, "another client has locked the instrument")
         self.instrument.check_access(command, self.status)
         if command.is_query and unit.parameters and not command.parameters:
-            return format_value(self.instrument.find_limits(unit.header, unit.parameters))
+            limits = self.instrument.find_limits(unit.header, unit.parameters)
+            setting = self.instrument.find_setting(unit.header)
+            return format_value(self.units.convert_answer(limits, setting))
         context = Context(
-            self.instrument, self.user, self.status, suffixes, self.format, self.macros
+            self.instrument, self.user, self.status, suffixes, self.format, self.macros, self.units
         )
+        units = self.units
         parameters = unit.parameters
         direction = parameters[0].upper() if len(parameters) == 1 else ""
         if command.step and direction in ("UP", "DOWN"):
             query, _ = self.instrument.find(unit.header + "?")
             value = Number().parse(str(await _call(query, context, [])))
             parameters = [format_value(command.step.move(value, direction == "UP"))]
-        values = command.parse(parameters, self.format)
+            units = Units()
+        values = command.parse(parameters, self.format, units)
         if command.pattern == "*RST":
             self.status.reset()
             self.format.reset()
             self.macros.is_enabled = False
             for reset in self.instrument.reset_functions:
                 await reset()
+            self.units.reset()
         if command.is_background:
             self.status.pending.start(self._run_in_background(command, context, values))
             return None
-        return await _call(command, context, values)
+        setting = self.instrument.find_setting(unit.header) if command.is_query else ()
+        return await _call(command, context, values, setting)
 
     async def _run_in_background(
         self, command: Command, context: Context, values: list[Any]
@@ -112,13 +120,19 @@ class Session:
             self.errors.push(error)
 
 
-async def _call(command: Command, context: Context, values: list[Any]) -> str | None:
-    """Return the answer of a query, or None. All errors become a ScpiError."""
+async def _call(
+    command: Command, context: Context, values: list[Any], setting: tuple[Parameter, ...] = ()
+) -> str | None:
+    """Return the answer of a query, or None. All errors become a ScpiError.
+
+    The numbers of the answer are in the units of the client if the parameters of the setting that
+    it belongs to are given.
+    """
     try:
         result = await command.handler(context, *values)
         if not command.is_query:
             return None
-        answer = format_value(result)
+        answer = format_value(context.units.convert_answer(result, setting))
         return ArbitraryText(answer) if isinstance(result, ArbitraryText) else answer
     except ScpiError:
         raise

@@ -30,6 +30,7 @@ _LOGARITHMIC_UNITS = {
     "DBMA": ("CURRent", Decimal("1E-3"), 20),
     "DBUA": ("CURRent", Decimal("1E-6"), 20),
 }
+_QUANTITIES = {unit: row[0] for unit, row in (_LINEAR_UNITS | _LOGARITHMIC_UNITS).items()}
 LOGARITHMIC_UNITS = frozenset(_LOGARITHMIC_UNITS)
 
 
@@ -38,12 +39,17 @@ def normalize_unit(unit: str) -> str:
     return unit.upper().replace("DBMW", "DBM")
 
 
+def find_quantity(unit: str) -> str | None:
+    """Return the name of the quantity, or None if the unit can't be converted into others."""
+    return _QUANTITIES.get(unit)
+
+
 def find_related_units(unit: str) -> list[str]:
     """Return all units that this one can be converted into. It is the first one itself."""
-    units = {**_LINEAR_UNITS, **_LOGARITHMIC_UNITS}
-    if unit not in units:
+    quantity = find_quantity(unit)
+    if quantity is None:
         return [unit]
-    return [unit, *(name for name in units if units[name][0] == units[unit][0] and name != unit)]
+    return [unit, *(name for name in _QUANTITIES if _QUANTITIES[name] == quantity and name != unit)]
 
 
 def convert(number: Decimal, unit: str, target: str) -> Decimal:
