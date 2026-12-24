@@ -14,6 +14,7 @@ import os
 import sys
 import tempfile
 from collections.abc import Sequence
+from dataclasses import replace
 from pathlib import Path
 
 from lxi_host.certificate_store import SECURITY_FUNCTION, CertificateStore
@@ -106,12 +107,12 @@ class NetworkPage:
         self._settings = settings
 
 
-def describe_ipv6(addresses: Sequence[str]) -> IPv6Addresses:
+def add_automatic_addresses(ipv6: IPv6Addresses, addresses: Sequence[str]) -> IPv6Addresses:
     link_local, others = [], []
     for address in addresses:
         is_link_local = ipaddress.IPv6Address(address).is_link_local
         (link_local if is_link_local else others).append(IPv6Address(address))
-    return IPv6Addresses(link_local=next(iter(link_local), None), global_=others)
+    return replace(ipv6, link_local=next(iter(link_local), None), global_=others)
 
 
 class Settings:
@@ -133,9 +134,10 @@ class Settings:
         self._common = CommonConfiguration(
             hsm_present=False, interfaces=[interface], client_authentication=users
         )
+        self._ipv6_addresses = ipv6_addresses
         self._device_specific = DeviceSpecificConfiguration(
             ipv4=IPv4Addresses(address, "255.255.255.0"),
-            ipv6=describe_ipv6(ipv6_addresses) if ipv6_addresses else None,
+            ipv6=IPv6Addresses() if ipv6_addresses else None,
         )
 
     async def check_password(self, user: str, password: str) -> bool:
@@ -152,7 +154,11 @@ class Settings:
         self._common = configuration
 
     async def read_device_specific(self) -> DeviceSpecificConfiguration:
-        return self._device_specific
+        ipv6 = self._device_specific.ipv6
+        if ipv6 is not None:
+            # Clients can only write the static ones
+            ipv6 = add_automatic_addresses(ipv6, self._ipv6_addresses)
+        return replace(self._device_specific, ipv6=ipv6)
 
     async def apply_device_specific(self, configuration: DeviceSpecificConfiguration) -> None:
         self._device_specific = configuration
