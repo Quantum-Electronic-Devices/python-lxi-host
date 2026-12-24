@@ -319,7 +319,8 @@ cards.add_module_commands(instrument)
 All clients share the names, and every client can change them. They are lost when the program ends.
 
 If the program adds the query `SOURce:VOLTage?` too, clients can ask for the limits of the `Number` with
-`SOUR:VOLT? MAX` and `SOUR:VOLT? MIN`.
+`SOUR:VOLT? MAX` and `SOUR:VOLT? MIN`. With `Number("V", minimum=0, maximum=5, step=Step(0.1))`, they can also
+send `SOUR:VOLT UP` and `DOWN`, and change the step with `SOUR:VOLT:STEP 0.5`.
 
 Clients can get long lists of numbers faster as binary data. `add_format_commands()` lets each client choose
 the format with `FORMat REAL,32`, and `Numbers` accepts lists in this format too:

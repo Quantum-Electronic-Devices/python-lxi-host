@@ -8,6 +8,7 @@ from .instrument import Context, Identity, Instrument
 from .parameters import ArbitraryText, Block, Boolean, Choice, Number, Text, Word
 from .session import Session
 from .status import Operation, Questionable
+from .steps import Step
 from .tcp import TcpServer
 
 __all__ = [
@@ -28,6 +29,7 @@ __all__ = [
     "Questionable",
     "ScpiError",
     "Session",
+    "Step",
     "TcpServer",
     "Text",
     "Word",

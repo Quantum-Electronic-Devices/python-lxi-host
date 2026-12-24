@@ -4,12 +4,15 @@ import math
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from ..clock import format_time
 from ..timestamps import TimeSeries, Timestamped
 from .errors import ScpiError
 from .parser import MAX_MNEMONIC_LENGTH
+
+if TYPE_CHECKING:
+    from .steps import Step
 
 _NUMBER = re.compile(
     r"""
@@ -87,7 +90,7 @@ class Number:
 
     The client can write MINimum, MAXimum and DEFault if the matching value is given here. It can
     also write INFinity if the maximum is math.inf, NINFinity if the minimum is -math.inf, and NAN
-    if allow_nan is True.
+    if allow_nan is True. With a step, it can write UP and DOWN.
     """
 
     unit: str = ""
@@ -96,6 +99,7 @@ class Number:
     default: float | None = None
     optional: bool = False
     allow_nan: bool = False
+    step: "Step | None" = None
 
     def parse(self, text: str) -> float:
         text = text.upper()
