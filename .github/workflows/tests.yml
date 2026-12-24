@@ -126,7 +126,7 @@ jobs:
       contents: read
     env:
       # Built and published by the CI of the validator
-      VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:d6db418a067f8b26fbb28e3586afd742235039264e7326ff02c474fdf0a096ee
+      VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:01c5a49f241e1f5ceb00cd1b00e99458623dc422e9fba77c066ab39bae86f20e
       # Only the example device has it
       LXI_VALIDATOR_PASSWORD: example
 
