@@ -271,6 +271,23 @@ class Choice:
         return self._words[text.upper()]
 
 
+class Name:
+    """A name that a client gives to something. Upper and lower case are the same."""
+
+    optional = False
+
+    @property
+    def syntax(self) -> str:
+        return "<name>"
+
+    def parse(self, text: str) -> str:
+        if not _CHARACTER_DATA.fullmatch(text):
+            raise ScpiError(-104, text)
+        if len(text) > MAX_MNEMONIC_LENGTH:
+            raise ScpiError(-144, text)
+        return text.upper()
+
+
 @dataclass(frozen=True)
 class Text:
     """A string in single or double quotes."""

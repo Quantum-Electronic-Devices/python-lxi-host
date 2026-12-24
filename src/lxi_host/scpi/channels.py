@@ -7,8 +7,8 @@ from collections.abc import Container, Mapping
 
 from .errors import ScpiError
 from .instrument import Context, Instrument
-from .parameters import Number
-from .parser import MAX_MNEMONIC_LENGTH, WHITE_SPACE, split
+from .parameters import Name, Number
+from .parser import WHITE_SPACE, split
 
 _LIST = re.compile(r"\([\x00-\x20]*@((?:[^()]|\([^()]*\))*)\)")
 _MODULE = re.compile(r"([^()]*)\(([^()]*)\)")
@@ -73,13 +73,13 @@ class ChannelList:
         """
         _add_name_commands(instrument, "ROUTe:PATH", self._paths)
 
-        @instrument.command("ROUTe:PATH[:DEFine]", _Name(), self)
+        @instrument.command("ROUTe:PATH[:DEFine]", Name(), self)
         async def define(
             context: Context, path: str, channels: list[int] | list[tuple[int, ...]]
         ) -> None:
             _add_name(self._paths, path, ",".join(map(self._format, channels)), self._module_names)
 
-        @instrument.command("ROUTe:PATH[:DEFine]?", _Name())
+        @instrument.command("ROUTe:PATH[:DEFine]?", Name())
         async def read(context: Context, path: str) -> bytes:
             return f"(@{_find(self._paths, path)})".encode()
 
@@ -91,13 +91,13 @@ class ChannelList:
         """
         _add_name_commands(instrument, "ROUTe:MODule", self._module_names)
 
-        @instrument.command("ROUTe:MODule[:DEFine]", _Name(), Number())
+        @instrument.command("ROUTe:MODule[:DEFine]", Name(), Number())
         async def define(context: Context, name: str, module: float) -> None:
             if round(module) not in self._modules:
                 raise ScpiError(-222, f"there is no module {round(module)}")
             _add_name(self._module_names, name, round(module), self._paths)
 
-        @instrument.command("ROUTe:MODule[:DEFine]?", _Name())
+        @instrument.command("ROUTe:MODule[:DEFine]?", Name())
         async def read(context: Context, name: str) -> int:
             return _find(self._module_names, name)
 
@@ -169,29 +169,12 @@ class ChannelList:
             raise ScpiError(-222, f"there is no channel {text}") from None
 
 
-class _Name:
-    """The name of a path or module. Upper and lower case are the same."""
-
-    optional = False
-
-    @property
-    def syntax(self) -> str:
-        return "<name>"
-
-    def parse(self, text: str) -> str:
-        if not _NAME.fullmatch(text):
-            raise ScpiError(-104, text)
-        if len(text) > MAX_MNEMONIC_LENGTH:
-            raise ScpiError(-144, text)
-        return text.upper()
-
-
 def _add_name_commands[T](instrument: Instrument, node: str, names: dict[str, T]) -> None:
     @instrument.command(f"{node}:CATalog?")
     async def catalog(context: Context) -> list[str]:
         return [f'"{name}"' for name in names] or ['""']
 
-    @instrument.command(f"{node}:DELete[:NAME]", _Name())
+    @instrument.command(f"{node}:DELete[:NAME]", Name())
     async def delete(context: Context, name: str) -> None:
         _find(names, name)
         del names[name]

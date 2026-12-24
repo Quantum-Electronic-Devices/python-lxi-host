@@ -2,7 +2,7 @@
 
 import inspect
 import re
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import astuple, dataclass, field
 from itertools import product
 from typing import Any, override
@@ -11,6 +11,7 @@ from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat, Numbers
 from .help import add_help_commands
 from .lock import add_lock_commands
+from .memory import add_memory_commands
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
 from .status import (
     Conditions,
@@ -270,6 +271,22 @@ class Instrument:
         independent of the locks of HiSLIP and VXI-11 and works between all servers.
         """
         add_lock_commands(self)
+
+    def add_memory_commands(
+        self,
+        settings: Sequence[str],
+        count: int = 10,
+        memories: MutableMapping[int, str] | None = None,
+    ) -> None:
+        """Let clients save these settings with *SAV, restore them with *RCL and read them all.
+
+        The settings are commands such as SOURce:VOLTage or OUTPut2, with a query for each of them.
+        They are restored in the order in which they are given here.
+
+        The memories have the numbers from 0 to count - 1, and all clients share them. They are lost
+        when the program ends, unless it gives a mapping of its own.
+        """
+        add_memory_commands(self, settings, count, {} if memories is None else memories)
 
     def find(self, header: str) -> tuple[Command, tuple[int, ...]]:
         """Return the command for a complete header, and its numeric suffixes."""
