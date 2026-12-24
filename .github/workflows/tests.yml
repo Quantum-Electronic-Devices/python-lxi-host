@@ -168,7 +168,8 @@ jobs:
       run: |
         docker run --rm --network host --env LXI_VALIDATOR_PASSWORD \
           --volume "${PWD}/tests/conformance:/conformance:ro" "${VALIDATOR}" \
-          --known-faults /conformance/known-faults.txt --name-conflicts 30 --allow-changes "${ADDRESS}"
+          --known-faults /conformance/known-faults.txt --name-conflicts 30 --allow-changes \
+          --required-ciphers ECDHE-ECDSA-AES128-GCM-SHA256,TLS_AES_128_GCM_SHA256 "${ADDRESS}"
     - name: Show the messages of the device
       if: ${{ failure() }}
       run: |
