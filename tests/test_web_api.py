@@ -110,7 +110,7 @@ def test_everyone_can_read(scheme):
     # But not the users
     assert CommonConfiguration.from_xml(body) == replace(CONFIGURATION, client_authentication=None)
     _, _, body = get("/lxi/device-specific-configuration", scheme=scheme)
-    assert DeviceSpecificConfiguration.from_xml(body) == ADDRESSES
+    assert DeviceSpecificConfiguration.from_xml(body) == replace(ADDRESSES, name="LXI")
 
 
 @pytest.mark.parametrize("login", [LOGIN, KEY])
@@ -120,7 +120,17 @@ def test_authorized_client_sees_the_users(login):
     users = replace(USERS, credentials=(ClientCredential("alice"),))
     assert CommonConfiguration.from_xml(body) == replace(CONFIGURATION, client_authentication=users)
     _, _, body = get(DEVICE, login)
-    assert DeviceSpecificConfiguration.from_xml(body) == ADDRESSES
+    assert DeviceSpecificConfiguration.from_xml(body) == replace(ADDRESSES, name="LXI")
+
+
+def test_name_of_the_interface():
+    first = replace(INTERFACE, name="LAN 1")
+    settings = Settings(replace(CONFIGURATION, interfaces=(first, INTERFACE)))
+    _, _, body = get(DEVICE, LOGIN, settings=settings)
+    assert DeviceSpecificConfiguration.from_xml(body).name == "LAN 1"
+    settings.device_specific = replace(ADDRESSES, name="LXI")
+    _, _, body = get(DEVICE, LOGIN, settings=settings)
+    assert DeviceSpecificConfiguration.from_xml(body).name == "LXI"
 
 
 def test_configuration_without_users():
