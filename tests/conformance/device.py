@@ -151,7 +151,8 @@ async def main() -> None:
             settings=Settings(address),
             certificates=store,
         )
-        web_server = WebServer(app, store.active_file, store.active_file)
+        # Other programs of the computer can have the same port on another address
+        web_server = WebServer(app, store.active_file, store.active_file, host=address)
         hislip_server = HislipServer(
             {"hislip0": Instrument(IDENTITY)},
             certificate=store.active_file,
