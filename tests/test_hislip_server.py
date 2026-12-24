@@ -11,7 +11,7 @@ from lxi_host.hislip import (
     MessageType,
     read_message,
 )
-from lxi_host.scpi import Identity, Instrument, Questionable
+from lxi_host.scpi import Block, Identity, Instrument, Questionable
 
 TIMEOUT = 10
 FIRST_ID = 0xFFFFFF00
@@ -221,6 +221,21 @@ def test_unknown_messages_do_not_end_the_connection(instrument):
             response = await client.asynchronous.ask(MessageType.ASYNC_REMOTE_LOCAL_CONTROL, 6)
             assert response == Message(MessageType.ASYNC_REMOTE_LOCAL_RESPONSE)
             assert await client.query(b"*IDN?") == IDENTITY
+
+    asyncio.run(main())
+
+
+def test_newlines_in_blocks(instrument):
+    @instrument.command("DATA?", Block())
+    async def data(context, value):
+        return value
+
+    async def main():
+        async with running(instrument) as server:
+            client = await Client.open(server)
+            block = b"#3256" + bytes(range(256))
+            assert await client.query(b"\nDATA? " + block) == block + b"\n"
+            assert await client.query(b"DATA? #0\n\n\n") == b"#12\n\n\n"
 
     asyncio.run(main())
 

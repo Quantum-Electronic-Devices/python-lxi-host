@@ -10,9 +10,11 @@ from .._tls import ReplaceableContext, create_ssl_context
 from ..client_certificates import ClientCertificates
 from .errors import ScpiError
 from .instrument import Instrument
+from .parser import find_line
 from .session import Session
 
 DEFAULT_PORT = 5025
+_CHUNK_SIZE = 65536
 
 
 class TcpServer(StreamServer):
@@ -53,6 +55,7 @@ class TcpServer(StreamServer):
         if require_login and client_certificates is None:
             raise ValueError("A login needs client certificates")
         self._instrument = instrument
+        self._max_message_length = max_message_length
         self._certificate = certificate
         self._key = key
         self._client_certificates = client_certificates
@@ -95,7 +98,7 @@ class TcpServer(StreamServer):
         session = Session(self._instrument, user)
         while True:
             try:
-                message = await _read_message(reader)
+                message = await self._read_message(reader)
             except asyncio.IncompleteReadError:
                 # The client closed the connection. A last message without a newline may have been
                 # cut off, so it is not run.
@@ -105,18 +108,37 @@ class TcpServer(StreamServer):
                 continue
             answer = await session.execute(message)
             if answer is not None:
-                writer.write(answer.encode("ascii", "replace") + b"\n")
+                writer.write(answer.encode("latin-1") + b"\n")
                 await writer.drain()
 
+    async def _read_message(self, reader: asyncio.StreamReader) -> str | None:
+        """Return the next message, or None if it was too long. In that case all of it is skipped.
 
-async def _read_message(reader: asyncio.StreamReader) -> str | None:
-    """Return the next message, or None if it was too long. In that case all of it is skipped."""
-    too_long = False
-    while True:
-        try:
-            line = await reader.readuntil(b"\n")
-        except asyncio.LimitOverrunError as error:
-            await reader.readexactly(error.consumed)
-            too_long = True
-        else:
-            return None if too_long else line.decode("latin-1")
+        A newline ends the message, unless it is in a block of binary data.
+        """
+        text = ""
+        end = 0
+        is_too_long = False
+        while True:
+            try:
+                line = await reader.readuntil(b"\n")
+            except asyncio.LimitOverrunError as error:
+                await reader.readexactly(error.consumed)
+                is_too_long = True
+                continue
+            if is_too_long:
+                return None
+            text += line.decode("latin-1")
+            message_end, end = find_line(text, end)
+            if end == len(text):
+                return text[:message_end] if message_end <= self._max_message_length else None
+            if end > self._max_message_length:
+                is_too_long = True
+                await _skip(reader, end - len(text))
+            else:
+                text += (await reader.readexactly(end - len(text))).decode("latin-1")
+
+
+async def _skip(reader: asyncio.StreamReader, count: int) -> None:
+    while count > 0:
+        count -= len(await reader.readexactly(min(count, _CHUNK_SIZE)))

@@ -4,7 +4,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from lxi_host.scpi import Identity, Instrument, Number
+from lxi_host.scpi import Block, Identity, Instrument, Number
 from lxi_host.vxi11 import Vxi11Server
 from lxi_host.vxi11.rpc import Arguments, pack_opaque, pack_record, pack_unsigned, read_record
 
@@ -290,6 +290,18 @@ async def test_write_in_parts(instrument):
         assert await client.simple(TRIGGER) == 0
         assert await client.query(b"N?") == IDENTITY
         assert instrument.voltages == ["trigger"]
+
+
+@run
+async def test_newlines_in_blocks(instrument):
+    @instrument.command("DATA?", Block())
+    async def data(context, value):
+        return value
+
+    async with running(instrument) as server:
+        client = await Client.connect(server)
+        block = b"#3256" + bytes(range(256))
+        assert await client.query(b"DATA? " + block) == block + b"\n"
 
 
 @run

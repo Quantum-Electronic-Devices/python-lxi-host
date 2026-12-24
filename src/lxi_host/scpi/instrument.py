@@ -148,8 +148,8 @@ class Instrument:
         SOURce:VOLTage? MAX. If there is a query without parameters, the library answers this.
 
         The function is called with a Context and the value of each parameter. A query returns a
-        number, a bool, a str, a Word, a list of them, or ArbitraryText. To report an error, raise
-        a ScpiError.
+        number, a bool, a str, a Word, bytes, a list of them, or ArbitraryText. To report an error,
+        raise a ScpiError.
 
         The next command of a client waits until the function has ended. For something that takes
         long, such as a sweep, use background=True. Then the client can do other things in the

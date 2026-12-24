@@ -13,6 +13,7 @@ from .._server import Host, StreamServer
 from .._tls import create_ssl_context, end_point_binding
 from ..client_certificates import ClientCertificates
 from ..scpi import Instrument, ScpiError, Session
+from ..scpi.parser import split_lines
 from .channel import Channel
 from .lock import InstrumentLock, LockResult, Signal
 from .login import Anonymous, External, LoginError, Mechanism, PasswordCheck, Plain
@@ -540,9 +541,7 @@ class _Client:
         """Run a program message and send the answer, unless the client does not wait for it."""
         clears = self._clears
         answer = None
-        for line in text.split("\n"):
-            if not line.strip():
-                continue
+        for line in split_lines(text):
             if answer is not None:
                 self._session.errors.push(ScpiError(-410))
             answer = await self._session.execute(line)
@@ -564,7 +563,7 @@ class _Client:
         await self._send_answer(answer, message_id)
 
     async def _send_answer(self, text: str, message_id: int) -> None:
-        answer = text.encode("ascii", "replace") + b"\n"
+        answer = text.encode("latin-1") + b"\n"
         clears = self._clears
         self._status.message_available = True
         while self._clears == clears:

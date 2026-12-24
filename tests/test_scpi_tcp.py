@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 
 import pytest
 
-from lxi_host.scpi import Identity, Instrument, Number, TcpServer
+from lxi_host.scpi import Block, Identity, Instrument, Number, TcpServer
 
 TIMEOUT = 10
 
@@ -104,6 +104,32 @@ def test_no_part_of_a_message_that_is_too_long_is_run(instrument, length):
 
     asyncio.run(main())
     assert calls == []
+
+
+def test_newlines_in_blocks(instrument):
+    @instrument.command("DATA?", Block(), Block(optional=True))
+    async def data(context, *values):
+        return values
+
+    async def main():
+        async with running(instrument, max_message_length=100) as server:
+            reader, writer = await connect(server)
+            block = b"#260" + bytes(range(60))
+            # The first message arrives in two packets
+            writer.write(b"DATA? " + block[:20])
+            await asyncio.sleep(0.01)
+            writer.write(block[20:] + b" , #12\n\n\nDATA? #0a\nDATA?\n")
+            answers = block + b",#12\n\n\n#11a\n"
+            assert await reader.readexactly(len(answers)) == answers
+            # One is too long, and so are two together
+            writer.write(b"DATA? #291" + b"N" + b"ON\n" * 30 + b"\n")
+            writer.write(b"DATA? " + block + b"," + block + b"\nSYST:ERR:NEXT?;NEXT?;NEXT?;NEXT?\n")
+            overrun = b'-363,"Input buffer overrun"'
+            assert await reader.readline() == b";".join(
+                [b'-109,"Missing parameter"', overrun, overrun, b'0,"No error"\n']
+            )
+
+    asyncio.run(main())
 
 
 def test_message_that_was_cut_off_is_not_run(instrument):

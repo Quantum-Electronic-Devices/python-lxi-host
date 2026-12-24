@@ -6,6 +6,7 @@ from enum import IntEnum, IntFlag
 
 from ..hislip.lock import InstrumentLock
 from ..scpi import ScpiError, Session
+from ..scpi.parser import split_lines
 
 
 class ErrorCode(IntEnum):
@@ -198,16 +199,14 @@ class Link:
         clears = self._clears
         answer = None
         try:
-            for line in text.split("\n"):
-                if not line.strip():
-                    continue
+            for line in split_lines(text):
                 if answer is not None:
                     self._session.errors.push(ScpiError(-410))
                 answer = await self._session.execute(line)
                 if self._clears != clears:
                     return
             if answer is not None:
-                self._set_answer(answer.encode("ascii", "replace") + b"\n")
+                self._set_answer(answer.encode("latin-1") + b"\n")
         finally:
             self._is_running = False
             self._signal.notify()

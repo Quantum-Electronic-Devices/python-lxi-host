@@ -34,6 +34,7 @@ MESSAGES = {
     -148: "Character data not allowed",
     -151: "Invalid string data",
     -158: "String data not allowed",
+    -161: "Invalid block data",
     -168: "Block data not allowed",
     -170: "Expression error",
     -171: "Invalid expression",
@@ -83,7 +84,7 @@ class ScpiError(Exception):
                 raise ValueError(f"SCPI error {number} needs a text")
             text = MESSAGES[number]
         self.number = number
-        self.text = f"{text};{detail}" if detail else text
+        self.text = f"{text};{detail[:_MAX_TEXT_LENGTH]}" if detail else text
         super().__init__(f"{number}, {self.text}")
 
     @property

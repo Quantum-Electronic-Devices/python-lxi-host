@@ -94,7 +94,8 @@ async def _call(command: Command, context: Context, values: list[Any]) -> str | 
         result = await command.handler(context, *values)
         if not command.is_query:
             return None
-        return result if isinstance(result, ArbitraryText) else format_value(result)
+        answer = format_value(result)
+        return ArbitraryText(answer) if isinstance(result, ArbitraryText) else answer
     except ScpiError:
         raise
     except Exception as error:
