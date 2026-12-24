@@ -14,6 +14,8 @@ NAMESPACE = "http://lxistandard.org/schemas/InstrumentIdentification/2.0"
 SCHEMA_PATH = "/lxi/schemas/InstrumentIdentification/2.0"
 LXI_VERSION = "1.6"
 
+_EVENT_FUNCTION = "LXI Event Messaging"
+_MAX_LXI_DOMAIN = 255
 _XSI = "http://www.w3.org/2001/XMLSchema-instance"
 
 
@@ -86,10 +88,17 @@ class Identification:
     identification_url: str | None = None
     subinstruments: Sequence[Subinstrument] = ()
     extended_functions: Sequence[ExtendedFunction] = ()
+    lxi_domain: int | None = None
+    """From 0 to 255. Required for a device that sends or receives events."""
 
     def __post_init__(self) -> None:
         if not self.interfaces:
             raise ValueError("An LXI device needs at least one network interface")
+        if self.lxi_domain is None:
+            if any(function.name == _EVENT_FUNCTION for function in self.extended_functions):
+                raise ValueError("A device with events has to tell its LXI domain")
+        elif not 0 <= self.lxi_domain <= _MAX_LXI_DOMAIN:
+            raise ValueError(f"The LXI domain must be from 0 to {_MAX_LXI_DOMAIN}")
 
     def to_xml(self, base_url: str) -> bytes:
         """Return the document. The base URL is the one of the device, such as http://1.2.3.4."""
@@ -117,6 +126,7 @@ class Identification:
             subinstruments = ElementTree.SubElement(root, "Subinstruments")
             for subinstrument in self.subinstruments:
                 _add_subinstrument(subinstruments, subinstrument)
+        _add(root, "Domain", None if self.lxi_domain is None else str(self.lxi_domain))
         _add(root, "LXIVersion", LXI_VERSION)
         functions = ElementTree.SubElement(root, "LXIExtendedFunctions")
         for function in self.extended_functions:
