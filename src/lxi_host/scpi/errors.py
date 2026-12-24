@@ -1,10 +1,13 @@
 """SCPI errors and the queue that a client reads them from (SCPI-99, chapter 21.8)."""
 
+import re
 from collections import deque
 from collections.abc import Callable
 from typing import override
 
 NO_ERROR = '0,"No error"'
+MIN_NUMBER = -32768
+MAX_NUMBER = 32767
 
 # The standard errors that this library raises, and those that a command is likely to need.
 MESSAGES = {
@@ -54,6 +57,10 @@ MESSAGES = {
     -420: "Query UNTERMINATED",
     -430: "Query DEADLOCKED",
     -440: "Query UNTERMINATED after indefinite response",
+    -500: "Power on",
+    -600: "User request",
+    -700: "Request control",
+    -800: "Operation complete",
 }
 
 _MAX_TEXT_LENGTH = 255
@@ -96,14 +103,22 @@ class ErrorQueue:
         self._size = size
         self._on_error = on_error
         self._errors: deque[ScpiError] = deque()
+        self._enabled = 0
+        """One bit for each number, starting with the lowest one."""
+        self.preset()
 
     def __len__(self) -> int:
         return len(self._errors)
 
     def push(self, error: ScpiError) -> None:
-        """Add an error. If the queue is full, "Queue overflow" replaces the newest one."""
+        """Add an error if its number is enabled.
+
+        If the queue is full, "Queue overflow" replaces the newest error.
+        """
         errors = [error]
-        if len(self._errors) < self._size:
+        if not self._enabled & _get_bits(error.number, error.number):
+            pass
+        elif len(self._errors) < self._size:
             self._errors.append(error)
         else:
             errors.append(ScpiError(-350))
@@ -114,7 +129,36 @@ class ErrorQueue:
 
     def pop(self) -> str:
         """Remove the oldest error and return it in the format of SYSTem:ERRor?."""
-        return str(self._errors.popleft()) if self._errors else NO_ERROR
+        return ",".join(map(str, self.take(1))) or NO_ERROR
+
+    def take(self, count: int) -> list[ScpiError]:
+        """Remove up to this number of errors and return them, oldest first."""
+        return [self._errors.popleft() for _ in range(min(count, len(self._errors)))]
 
     def clear(self) -> None:
         self._errors.clear()
+
+    def preset(self) -> None:
+        """Let all errors into the queue, but no events such as "Operation complete"."""
+        self.enable(MIN_NUMBER, MAX_NUMBER)
+        self.disable(-899, -500)
+
+    def enable(self, first: int, last: int) -> None:
+        """Let the errors with these numbers into the queue."""
+        self._enabled |= _get_bits(first, last)
+
+    def disable(self, first: int, last: int) -> None:
+        """Keep the errors with these numbers out of the queue."""
+        self._enabled &= ~_get_bits(first, last)
+
+    def get_enabled(self) -> list[tuple[int, int]]:
+        """Return the ranges of the numbers that are let into the queue."""
+        bits = f"{self._enabled:b}"[::-1]
+        return [
+            (match.start() + MIN_NUMBER, match.end() - 1 + MIN_NUMBER)
+            for match in re.finditer("1+", bits)
+        ]
+
+
+def _get_bits(first: int, last: int) -> int:
+    return (1 << (last + 1 - MIN_NUMBER)) - (1 << (first - MIN_NUMBER))

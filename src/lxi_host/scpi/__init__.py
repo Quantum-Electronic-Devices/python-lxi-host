@@ -2,6 +2,7 @@
 
 from .channels import ChannelList
 from .errors import ErrorQueue, ScpiError
+from .expressions import NumericList
 from .instrument import Context, Identity, Instrument
 from .parameters import ArbitraryText, Boolean, Choice, Number, Text
 from .session import Session
@@ -18,6 +19,7 @@ __all__ = [
     "Identity",
     "Instrument",
     "Number",
+    "NumericList",
     "Operation",
     "Questionable",
     "ScpiError",
