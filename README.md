@@ -168,6 +168,20 @@ server = WebServer(app, certificate=store.active_file, key=store.active_file)
 Add `SECURITY_FUNCTION` from the same module to the `extended_functions` of the identification if the
 device supports LXI Security.
 
+If the device needs a while for new settings, or a restart, `get_pending` tells the clients about it:
+
+```python
+async def get_pending():
+    if system.needs_restart:
+        return Pending("Restart the device to use the new settings")
+    if system.is_changing:
+        return Pending("The network starts again", seconds=10)
+    return None
+
+
+app = WebApp(identify, settings=Settings(), get_pending=get_pending)
+```
+
 LXI also requires its logo on the pages. The LXI Consortium licenses the logo to manufacturers, so it
 is not part of this library.
 

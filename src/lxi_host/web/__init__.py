@@ -3,5 +3,13 @@
 from .api import DeviceSettings
 from .app import WebApp
 from .network import IPv6Settings, NetworkConfiguration, NetworkSettings
+from .pending import Pending
 
-__all__ = ["DeviceSettings", "IPv6Settings", "NetworkConfiguration", "NetworkSettings", "WebApp"]
+__all__ = [
+    "DeviceSettings",
+    "IPv6Settings",
+    "NetworkConfiguration",
+    "NetworkSettings",
+    "Pending",
+    "WebApp",
+]
