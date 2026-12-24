@@ -454,9 +454,27 @@ await events.start()
 await events.close()
 ```
 
-It listens on port 5044, over UDP multicast and TCP. An event can have a time in the future. With a `clock`,
+The receiver listens on port 5044, over UDP multicast and TCP. An event can have a time in the future. With a `clock`,
 the function is called at this time, otherwise at once. The `clock` and the `log` are the ones of the next
 chapter, and both are optional.
+
+`EventSender` tells other devices about events:
+
+```python
+from lxi_host.events import EventSender
+
+sender = EventSender(domain=0, clock=clock, log=log)
+sender.set_output("OperationComplete", "ALL/LAN1, 192.168.1.2")
+await sender.start()
+...
+sender.send("OperationComplete", True)
+...
+await sender.close()
+```
+
+Here, all devices get the event as `LAN1` over UDP multicast, and the device 192.168.1.2 gets it over TCP with
+its own name. If the device also has a receiver, use `EventReceiver(sender=sender)`, so that it ignores its
+own events. LXI requires that users can set the domain and the outputs.
 
 Events have neither encryption nor a login. If they are on, report the device as unsecure
 (`other_unsecure_protocols_enabled`).

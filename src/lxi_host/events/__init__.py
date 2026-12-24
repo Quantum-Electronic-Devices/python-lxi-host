@@ -2,5 +2,6 @@
 
 from .message import DataField, DataKind, EventMessage
 from .receiver import EventReceiver
+from .sender import EventSender
 
-__all__ = ["DataField", "DataKind", "EventMessage", "EventReceiver"]
+__all__ = ["DataField", "DataKind", "EventMessage", "EventReceiver", "EventSender"]
