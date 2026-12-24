@@ -144,6 +144,42 @@ def test_wrong_numbers(instrument, text, number):
     assert error_number(run(instrument, f"POW {text}")) == number
 
 
+@pytest.mark.parametrize(
+    ("unit", "text", "value"),
+    [
+        ("dBm", "3", 3),
+        ("dBm", "-3 DBM", -3),
+        ("dBm", "3 DBMW", 3),
+        ("dBmW", "3 DBM", 3),
+        ("dBm", "1 MW", 0),
+        ("dBm", "0.1 KW", 50),
+        ("dBuV", "1 V", 120),
+        ("dBuV", "10 UV", 20),
+        ("PCT", "50 PCT", 50),
+    ],
+)
+def test_units_without_multipliers(unit, text, value):
+    assert Number(unit).parse(text) == value
+
+
+@pytest.mark.parametrize(
+    ("unit", "text", "error"),
+    [
+        ("dBm", "3 MDBM", -131),
+        ("dBm", "3 V", -131),
+        ("dBm", "3 DBV", -131),
+        ("dBm", "0 W", -222),
+        ("dBm", "-1 MW", -222),
+        ("PCT", "50 MPCT", -131),
+        ("W", "3 DBM", -131),
+    ],
+)
+def test_wrong_logarithmic_numbers(unit, text, error):
+    with pytest.raises(ScpiError) as caught:
+        Number(unit).parse(text)
+    assert caught.value.number == error
+
+
 def test_unit_not_allowed():
     with pytest.raises(ScpiError, match="Suffix not allowed"):
         Number().parse("1 W")

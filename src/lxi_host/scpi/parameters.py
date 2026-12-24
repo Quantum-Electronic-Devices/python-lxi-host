@@ -43,6 +43,16 @@ _MULTIPLIERS = {
     "F": "1E-15",
     "A": "1E-18",
 }
+# The linear unit, the value of 0 dB in it, and the factor: 10 for a power, 20 for an amplitude
+_LOGARITHMIC_UNITS = {
+    "DBM": ("W", "1E-3", 10),
+    "DBW": ("W", "1", 10),
+    "DBUW": ("W", "1E-6", 10),
+    "DBV": ("V", "1", 20),
+    "DBMV": ("V", "1E-3", 20),
+    "DBUV": ("V", "1E-6", 20),
+}
+_UNITS_WITHOUT_MULTIPLIER = {*_LOGARITHMIC_UNITS, "DB", "PCT", "PPM"}
 
 
 class Parameter(Protocol):
@@ -69,6 +79,9 @@ def split_mnemonic(mnemonic: str) -> tuple[str, str]:
 @dataclass(frozen=True)
 class Number:
     """A decimal number, with an optional unit such as W. The value is in that unit.
+
+    If the unit is logarithmic, such as DBM, clients can also use the linear one, such as W. The
+    value is still in the logarithmic unit.
 
     The client can write MINimum, MAXimum and DEFault if the matching value is given here.
     """
@@ -105,7 +118,17 @@ class Number:
             raise ScpiError(-123, exponent)
         shift = (-int(power) if exponent.startswith("-") else int(power)) - len(fraction)
         # Decimal gives exactly 0.02 for 20 mW, and float could give a neighbour of it
-        return float(Decimal(f"{sign}{digits}E{shift}") * self._multiplier(suffix))
+        number = Decimal(f"{sign}{digits}E{shift}")
+        # IEEE 488.2 has both names for the same unit
+        unit = self.unit.upper().replace("DBMW", "DBM")
+        suffix = suffix.replace("DBMW", "DBM")
+        if unit in _LOGARITHMIC_UNITS and suffix not in ("", unit):
+            linear_unit, reference, factor = _LOGARITHMIC_UNITS[unit]
+            ratio = number * _multiplier(suffix, linear_unit) / Decimal(reference)
+            if ratio <= 0:
+                raise ScpiError(-222, f"the number of {linear_unit} must be above 0")
+            return float(factor * ratio.log10())
+        return float(number * _multiplier(suffix, unit))
 
     def _named_value(self, text: str) -> float:
         names = {
@@ -122,20 +145,24 @@ class Number:
             raise ScpiError(-148, text)
         raise ScpiError(-120, text)
 
-    def _multiplier(self, suffix: str) -> Decimal:
-        if not suffix:
-            return Decimal(1)
-        if len(suffix) > _MAX_SUFFIX_LENGTH:
-            raise ScpiError(-134, suffix)
-        if not self.unit:
-            raise ScpiError(-138, suffix)
-        unit = self.unit.upper()
-        prefix = suffix.removesuffix(unit)
-        if not suffix.endswith(unit) or prefix not in _MULTIPLIERS:
-            raise ScpiError(-131, suffix)
-        if prefix == "M" and unit in ("HZ", "OHM"):
-            prefix = "MA"
-        return Decimal(_MULTIPLIERS[prefix])
+
+def _multiplier(suffix: str, unit: str) -> Decimal:
+    if not suffix:
+        return Decimal(1)
+    if len(suffix) > _MAX_SUFFIX_LENGTH:
+        raise ScpiError(-134, suffix)
+    if not unit:
+        raise ScpiError(-138, suffix)
+    prefix = suffix.removesuffix(unit)
+    if (
+        not suffix.endswith(unit)
+        or prefix not in _MULTIPLIERS
+        or (prefix and unit in _UNITS_WITHOUT_MULTIPLIER)
+    ):
+        raise ScpiError(-131, suffix)
+    if prefix == "M" and unit in ("HZ", "OHM"):
+        prefix = "MA"
+    return Decimal(_MULTIPLIERS[prefix])
 
 
 @dataclass(frozen=True)
