@@ -20,6 +20,7 @@ has been tested for LXI conformance.
 
 - [Planned parts](#planned-parts)
 - [Web pages](#web-pages)
+- [Clock synchronization](#clock-synchronization)
 - [SCPI commands](#scpi-commands)
 - [Discovery](#discovery)
 - [Events](#events)
@@ -148,6 +149,27 @@ class Synchronization:
 
 app = WebApp(identify, sync=Synchronization(), check_password=check_password)
 ```
+
+## Clock synchronization
+
+The library doesn't implement IEEE 1588 (PTP) itself. On Linux, it uses the clock that `ptp4l` of
+[linuxptp](https://linuxptp.sourceforge.net) synchronizes:
+
+```python
+from lxi_host.linuxptp import PtpService, read_time
+
+service = PtpService(domain=0)
+app = WebApp(
+    identify,
+    sync=Synchronization(),
+    read_clock=service.read_status,
+    check_password=check_password,
+)
+```
+
+The pages then show the state of the clock. `read_time` is the `clock` for the events and their log. `ptp4l`, or
+`phc2sys` for network cards with a clock of their own, must be set up to control the clock of the system.
+With another implementation of PTP, `read_clock` is a coroutine function that returns a `ClockStatus`.
 
 Other programs can read and change the settings with the LXI API, if the program provides them with
 the methods of `lxi_host.web.DeviceSettings`:

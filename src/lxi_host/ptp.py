@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from enum import StrEnum
 
-NANOSECONDS = 10**9
+from .clock import NANOSECONDS
 
 
 class ClockState(StrEnum):
