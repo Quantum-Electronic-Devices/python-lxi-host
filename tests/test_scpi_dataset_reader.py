@@ -90,6 +90,15 @@ def test_changes_for_one_curve():
     assert parse(text).numbers == [4, 7]
 
 
+def test_several_curves():
+    data = "DATA(CURV(NAME 'A' VAL 1))DATA(DELT(DIM=Y(SCAL 3))CURV(VAL 1,2))DATA(WAV(AMPL 1))"
+    text = f"(DIF(VERS 1999)DIM=Y(TYPE EXPL SCAL 2 UNIT 'V'){data})"
+    curves = DataSetParameter(several=True).parse(text)
+    assert [(curve.data_set.curve, curve.numbers) for curve in curves] == [("A", [2]), ("", [3, 6])]
+    with pytest.raises(ScpiError, match="2 curves"):
+        parse(text)
+
+
 def test_date():
     other = "IDEN(DATE 2026,1,2,2026,1,3{})"
     assert parse(data_set("1", other=other.format(""))).data_set.time == datetime(2026, 1, 2)
@@ -114,6 +123,7 @@ def test_date():
         ("(DIF(VERS 1)DATA(CURV(VAL 1)))", -224),
         ("(DIF(VERS 1)DIM(TYPE EXPL)DATA(CURV(VAL 1)))", -224),
         ("(DIF(VERS 1)DIM=Y(UNIT 'V')DATA(CURV(VAL 1)))", -224),
+        (f"(DIF(VERS 1){Y}DATA(CURV(VAL 1)CURV(VAL 2)))", -224),
         (data_set("1", "SIZE 2"), -224),
         (data_set("#11a", "ENC(FORM ASC)"), -224),
         (data_set("#11a", "ENC(FORM INT16)"), -161),
