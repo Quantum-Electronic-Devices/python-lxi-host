@@ -533,8 +533,10 @@ async def test_service_request_channel_fails(instrument):
             sock.bind(("127.0.0.1", 0))
             arguments = channel_arguments(sock.getsockname()[1])
             assert (await client.call(CREATE_INTR, arguments)).signed() == NO_CHANNEL
-        arguments = channel_arguments(1 << 20)
-        assert (await client.call(CREATE_INTR, arguments)).signed() == NO_CHANNEL
+        with socket.create_server(("127.0.0.1", 0)) as sock:
+            # Without the upper bits, it is the port of this server
+            arguments = channel_arguments(0x10000 + sock.getsockname()[1])
+            assert (await client.call(CREATE_INTR, arguments)).signed() == NO_CHANNEL
         udp = channel_arguments(1234, family=1)
         assert (await client.call(CREATE_INTR, udp)).signed() == NOT_SUPPORTED
 
