@@ -48,7 +48,9 @@ _MULTIPLIERS = {
 class Parameter(Protocol):
     """What the command needs to know about one of its parameters."""
 
-    optional: bool
+    @property
+    def optional(self) -> bool:
+        """Whether the client can leave it out."""
 
     def parse(self, text: str) -> Any:
         """Return the value, or raise a ScpiError if the text is not valid."""
