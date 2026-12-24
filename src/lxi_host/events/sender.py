@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from ..clock import Clock
 from ..event_log import EventLog
+from ..trigger_bus import CHANNELS, TriggerBus
 from ._multicast import GROUP_IPV4, GROUP_IPV6, Interface, find_interfaces, open_sender
 from .destinations import Destination, parse_destinations
 from .message import MAX_NAME_LENGTH, DataField, EventMessage
@@ -33,6 +34,8 @@ _SIGNALS = {
     "WaitingForTrigger"[:MAX_NAME_LENGTH],
 }
 
+_CHANNELS = {f"LXI{channel}": channel for channel in range(CHANNELS)}
+
 
 class _Output(NamedTuple):
     destinations: list[Destination]
@@ -53,15 +56,18 @@ class EventSender:
         domain: int = 0,
         clock: Clock | None = None,
         log: EventLog | None = None,
+        trigger_bus: TriggerBus | None = None,
     ) -> None:
         """The arguments are the same as those of the EventReceiver.
 
-        Without a clock, the messages don't tell when the event happened.
+        Without a clock, the messages don't tell when the event happened. With a trigger bus, events
+        can also go to its channels.
         """
         self.domain = domain
         self._interfaces = interfaces
         self._clock = clock
         self._log = log
+        self._trigger_bus = trigger_bus
         self._outputs: dict[str, _Output] = {}
         self._sockets: list[_MulticastSocket] = []
         self._connections: dict[tuple[str, int], _Connection] = {}
@@ -74,14 +80,18 @@ class EventSender:
 
         The destinations are separated by commas. "ALL" stands for all devices, and
         "192.168.1.2:5044/LAN1" sends the event to a single one, as LAN1. The port and the name
-        are optional. Raises a ValueError if a destination is not valid.
+        are optional. "/LXI0" to "/LXI7" are the channels of the trigger bus. Raises a ValueError if
+        a destination is not valid.
 
         If several devices send the same event, choose the state that matters as only_state, so
-        that their signals don't mix. LXI calls this Wired-OR.
+        that their signals don't mix. LXI calls this Wired-OR. It doesn't change the trigger bus.
         """
         parsed = parse_destinations(destinations)
-        if any(destination.host is None for destination in parsed):
-            raise ValueError("A destination needs a host, or ALL")
+        for destination in parsed:
+            if destination.host is None and (
+                self._trigger_bus is None or destination.name not in _CHANNELS
+            ):
+                raise ValueError(f"The device has no output /{destination.name}")
         self._outputs[name] = _Output(parsed, only_state)
         self._update_connections()
 
@@ -125,24 +135,35 @@ class EventSender:
     ) -> None:
         """Tell the devices that the event has just happened, or when it will.
 
+        The trigger bus has no times, so its channels change at once.
+
         It does nothing if the event has no output. For LAN0 to LAN7 and the other signals of LXI,
         also call it with False when the signal is off again. Raises a ValueError if the data is
         too long for a packet.
         """
         output = self._outputs.get(name)
-        if output is None or (output.only_state is not None and output.only_state != is_true):
+        if output is None:
             return
+        only_state = output.only_state
+        remote = [
+            destination
+            for destination in output.destinations
+            if destination.host is not None and only_state in (None, is_true)
+        ]
         if time is None and self._clock is not None:
             time = self._clock()
         event = EventMessage(name, is_true, time=time, data=data, domain=self.domain)
         messages = []
-        for destination in output.destinations:
+        for destination in remote:
             sent_name = (destination.name or name)[:MAX_NAME_LENGTH]
             is_stateless = sent_name not in _SIGNALS
             message = replace(event, name=sent_name, is_stateless=is_stateless)
             if destination.is_multicast and len(message.to_bytes()) > _MAX_UDP_SIZE:
                 raise ValueError("The event does not fit into a packet")
             messages.append((destination, message))
+        for destination in output.destinations:
+            if self._trigger_bus is not None and destination.host is None:
+                self._trigger_bus.send(_CHANNELS[destination.name or ""], is_true)
         for destination, message in messages:
             self._send_to(destination, message)
 
@@ -166,7 +187,7 @@ class EventSender:
             _key(destination)
             for output in self._outputs.values()
             for destination in output.destinations
-            if not destination.is_multicast
+            if destination.host is not None and not destination.is_multicast
         }
         for key in self._connections.keys() - wanted:
             self._connections.pop(key).cancel()
