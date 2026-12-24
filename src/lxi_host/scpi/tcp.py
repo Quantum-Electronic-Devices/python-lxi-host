@@ -5,7 +5,7 @@ import ssl
 from pathlib import Path
 from typing import override
 
-from .._server import StreamServer
+from .._server import Host, StreamServer
 from .._tls import ReplaceableContext, create_ssl_context
 from ..client_certificates import ClientCertificates
 from .errors import ScpiError
@@ -25,7 +25,7 @@ class TcpServer(StreamServer):
     def __init__(
         self,
         instrument: Instrument,
-        host: str | None = None,
+        host: Host = None,
         port: int = DEFAULT_PORT,
         *,
         max_message_length: int = 65536,
@@ -35,8 +35,9 @@ class TcpServer(StreamServer):
         client_certificates: ClientCertificates | None = None,
         require_login: bool = False,
     ) -> None:
-        """Without a host, the server listens on all interfaces. Port 0 picks a free port. If
-        there are too many clients, the connections of new ones are closed at once.
+        """The host can be several addresses. Without one, the server listens on all interfaces.
+        Port 0 picks a free port. If there are too many clients, the connections of new ones are
+        closed at once.
 
         With a certificate and its private key, which are PEM files, all connections are encrypted
         with TLS. Clients that don't use it can't connect.

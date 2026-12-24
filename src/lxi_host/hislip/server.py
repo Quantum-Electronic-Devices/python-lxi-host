@@ -9,7 +9,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import NamedTuple, override
 
-from .._server import StreamServer
+from .._server import Host, StreamServer
 from .._tls import create_ssl_context, end_point_binding
 from ..client_certificates import ClientCertificates
 from ..scpi import Instrument, ScpiError, Session
@@ -102,7 +102,7 @@ class HislipServer(StreamServer):
     def __init__(
         self,
         instruments: Mapping[str, Instrument],
-        host: str | None = None,
+        host: Host = None,
         port: int = DEFAULT_PORT,
         *,
         max_message_length: int = 1 << 20,
@@ -115,7 +115,8 @@ class HislipServer(StreamServer):
         client_certificates: ClientCertificates | None = None,
         require_login: bool = False,
     ) -> None:
-        """Without a host, the server listens on all interfaces. Port 0 picks a free port.
+        """The host can be several addresses. Without one, the server listens on all interfaces.
+        Port 0 picks a free port.
 
         With a certificate and its private key, which are PEM files, clients can encrypt the
         connection. If encryption is required, clients without it can't do anything.
