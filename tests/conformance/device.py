@@ -1,12 +1,13 @@
 """An example device for the LXI validator. It runs until it is stopped.
 
-Its arguments are the PEM files of the certificate and of its private key.
+Its arguments are the IP address and the PEM files of the certificate and of its private key.
 """
 
 import asyncio
 import sys
 from pathlib import Path
 
+from lxi_host.discovery import Announcement, Service, identity_entries
 from lxi_host.hislip import HislipServer
 from lxi_host.identification import ExtendedFunction, Identification, NetworkInterface
 from lxi_host.scpi import Identity, Instrument
@@ -16,12 +17,12 @@ from lxi_host.web.server import WebServer
 IDENTITY = Identity("Example Maker", "Model 1", serial_number="42", firmware="1.0")
 
 
-def identify() -> Identification:
+def identify(address: str, announcement: Announcement) -> Identification:
     interface = NetworkInterface(
-        hostname="example.local",
-        ip_addresses=["127.0.0.1"],
+        hostname=f"{announcement.hostname}.local",
+        ip_addresses=[address],
         mac_address="02-00-00-00-00-01",
-        address_strings=["TCPIP::127.0.0.1::hislip0::INSTR"],
+        address_strings=[f"TCPIP::{address}::hislip0::INSTR"],
     )
     return Identification(
         "Example Maker",
@@ -29,14 +30,30 @@ def identify() -> Identification:
         "42",
         "1.0",
         [interface],
+        user_description=announcement.service_name,
         extended_functions=[ExtendedFunction("LXI HiSLIP", "1.4")],
     )
 
 
+async def set_indicator(is_on: bool) -> None:
+    print("The indicator is", "on" if is_on else "off")
+
+
 async def main() -> None:
-    certificate, key = map(Path, sys.argv[1:])
+    address, certificate, key = sys.argv[1:]
+    entries = identity_entries("Example Maker", "Model 1", "42", "1.0")
+    services = [
+        Service("_http._tcp", 80),
+        Service("_lxi._tcp", 80, entries),
+        Service("_hislip._tcp", 4880, entries),
+    ]
+    announcement = Announcement(
+        "Example Maker Model 1 - 42", "example", [address], services, interfaces=[address]
+    )
+    await announcement.start()
+    app = WebApp(lambda: identify(address, announcement), set_indicator=set_indicator)
     await HislipServer({"hislip0": Instrument(IDENTITY)}).start()
-    await WebServer(WebApp(identify), certificate, key).start()
+    await WebServer(app, Path(certificate), Path(key)).start()
     await asyncio.Event().wait()
 
 
