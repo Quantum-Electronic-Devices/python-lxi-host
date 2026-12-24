@@ -119,6 +119,8 @@ jobs:
     env:
       # Built and published by the CI of the validator
       VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:f7eab45012aa660713e55047b64adc81a3c83b9807fe14abc1bdddecb4f74368
+      # Only the example device has it
+      LXI_VALIDATOR_PASSWORD: example
 
     steps:
     - name: Check out the repository
@@ -150,8 +152,9 @@ jobs:
           --retry 20 --retry-delay 1 --retry-connrefused "https://${address}/lxi"
     - name: Run the validator
       run: |
-        docker run --rm --network host --volume "${PWD}/tests/conformance:/conformance:ro" "${VALIDATOR}" \
-          --known-faults /conformance/known-faults.txt --name-conflicts 30 "${ADDRESS}"
+        docker run --rm --network host --env LXI_VALIDATOR_PASSWORD \
+          --volume "${PWD}/tests/conformance:/conformance:ro" "${VALIDATOR}" \
+          --known-faults /conformance/known-faults.txt --name-conflicts 30 --allow-changes "${ADDRESS}"
     - name: Show the messages of the device
       if: ${{ failure() }}
       run: |
