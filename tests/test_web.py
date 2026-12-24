@@ -27,7 +27,9 @@ def device(**options):
     return Identification("Maker", "Model 1", "42", "1.0", [interface], **options)
 
 
-def request(app, path, method="GET", host=b"192.168.1.2", scheme="https", headers=(), messages=()):
+def request(
+    app, path, method="GET", host=b"192.168.1.2", scheme="https", headers=(), messages=(), query=b""
+):
     """Send a request to the application. Return the status, the headers and the body."""
     sent = []
 
@@ -39,6 +41,7 @@ def request(app, path, method="GET", host=b"192.168.1.2", scheme="https", header
         "method": method,
         "path": path,
         "scheme": scheme,
+        "query_string": query,
         "headers": [*headers, *([] if host is None else [(b"host", host)])],
     }
     messages = iter(messages)

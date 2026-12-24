@@ -1,0 +1,196 @@
+import base64
+import re
+from dataclasses import replace
+from html import unescape
+from urllib.parse import urlencode
+
+import pytest
+from test_web import device, request
+
+from lxi_host.web import NetworkSettings, WebApp
+
+SETTINGS = NetworkSettings(
+    hostname="device",
+    description='A "test" <device>',
+    is_automatic=False,
+    ip_address="192.168.1.2",
+    subnet_mask="255.255.255.0",
+    gateway="192.168.1.1",
+    dns_servers=("192.168.1.1", "fd00::1"),
+)
+FORM = {
+    "hostname": "device",
+    "description": SETTINGS.description,
+    "mode": "manual",
+    "ip_address": "192.168.1.2",
+    "subnet_mask": "255.255.255.0",
+    "gateway": "192.168.1.1",
+    "dns_servers": "192.168.1.1, fd00::1",
+}
+
+
+class Network:
+    def __init__(self, settings=SETTINGS):
+        self.settings = settings
+        self.applied = []
+
+    async def read(self):
+        return self.settings
+
+    async def apply(self, settings):
+        self.settings = settings
+        self.applied.append(settings)
+
+
+@pytest.fixture(autouse=True)
+def short_delay(monkeypatch):
+    monkeypatch.setattr("lxi_host.web.app._REFUSAL_DELAY", 0)
+
+
+async def check_password(user, password):
+    return (user, password) in (("alice", "säcret:1"), ("blank", ""))
+
+
+def app(network):
+    return WebApp(device, network=network, check_password=check_password)
+
+
+def login(user="alice", password="säcret:1"):
+    return (b"authorization", b"Basic " + base64.b64encode(f"{user}:{password}".encode()))
+
+
+def send(network, form, headers=()):
+    messages = [{"type": "http.request", "body": urlencode(form).encode()}]
+    return request(app(network), "/network", "POST", headers=[login(), *headers], messages=messages)
+
+
+def values(page):
+    """The values of the text fields on the page."""
+    return {
+        name: unescape(value)
+        for name, value in re.findall(r'<input id="\w+" name="(\w+)" value="(.*?)"', page)
+    }
+
+
+def test_page_shows_the_settings():
+    status, headers, body = request(app(Network()), "/network", headers=[login()])
+    page = body.decode()
+    assert (status, headers["content-type"]) == (200, "text/html; charset=utf-8")
+    expected = {key: value for key, value in FORM.items() if key != "mode"}
+    assert values(page) == expected | {"dns_servers": "192.168.1.1 fd00::1"}
+    assert 'value="manual" checked' in page
+    assert "<device>" not in page
+    assert "mDNS" not in page
+    assert "saved" not in page
+
+
+def test_link_on_the_welcome_page():
+    assert 'href="/network"' in request(app(Network()), "/lxi")[2].decode()
+    assert "/network" not in request(WebApp(device), "/lxi")[2].decode()
+    assert request(WebApp(device), "/network", headers=[login()])[0] == 404
+
+
+def test_changed_settings():
+    network = Network()
+    status, headers, _ = send(network, FORM | {"hostname": " other ", "description": ""})
+    assert (status, headers["location"]) == (303, "/network?saved")
+    assert network.applied == [
+        replace(SETTINGS, hostname="other", description="", dns_servers=["192.168.1.1", "fd00::1"])
+    ]
+    page = request(app(network), "/network", headers=[login()], query=b"saved")[2].decode()
+    assert "The settings are saved." in page
+
+
+def test_automatic_mode_needs_no_addresses():
+    network = Network()
+    assert send(network, {"mode": "automatic"})[0] == 303
+    assert network.applied == [NetworkSettings("", "", True, dns_servers=[])]
+    page = request(app(network), "/network", headers=[login()])[2].decode()
+    assert 'value="automatic" checked' in page
+
+
+def test_mdns_setting():
+    network = Network(replace(SETTINGS, is_mdns_enabled=True))
+    assert 'name="mdns" value="on" checked' in str(
+        request(app(network), "/network", headers=[login()])[2]
+    )
+    send(network, FORM)
+    assert network.applied[-1].is_mdns_enabled is False
+    page = str(request(app(network), "/network", headers=[login()])[2])
+    assert 'name="mdns" value="on">' in page
+    send(network, FORM | {"mdns": "on"})
+    assert network.applied[-1].is_mdns_enabled is True
+
+
+@pytest.mark.parametrize(
+    ("field", "value", "text"),
+    [
+        ("hostname", "-device", "hostname"),
+        ("hostname", "device.local", "hostname"),
+        ("hostname", "x" * 64, "hostname"),
+        ("description", "ä" * 32, "description"),
+        ("mode", "", "mode"),
+        ("dns_servers", "example.com", "DNS"),
+        ("ip_address", "", "not valid"),
+        ("ip_address", "192.168.1.256", "not valid"),
+        ("ip_address", "192.168.1.0", "can't have"),
+        ("ip_address", "192.168.1.255", "can't have"),
+        ("ip_address", "224.0.0.1", "can't have"),
+        ("subnet_mask", "24", "not valid"),
+        ("subnet_mask", "255.0.255.0", "not valid"),
+        ("gateway", "192.168.2.1", "gateway"),
+        ("gateway", "192.168.1.2", "gateway"),
+        ("gateway", "router", "gateway"),
+    ],
+)
+def test_mistakes(field, value, text):
+    network = Network()
+    status, _, body = send(network, FORM | {field: value})
+    page = body.decode()
+    assert status == 400
+    assert text in unescape(re.search('<div role="alert">(.*?)</div>', page)[1])
+    # The user can correct what is wrong, and does not have to type the rest again
+    if field != "mode":
+        assert values(page)[field] == value
+    assert network.applied == []
+
+
+def test_no_gateway():
+    network = Network()
+    assert send(network, FORM | {"gateway": ""})[0] == 303
+    assert network.settings.gateway == ""
+
+
+@pytest.mark.parametrize(
+    "headers",
+    [
+        [],
+        [login(password="wrong")],
+        [login("blank", "")],
+        [(b"authorization", b"Bearer x")],
+        [(b"authorization", b"Basic x")],
+        [(b"authorization", b"Basic /w==")],
+        [login(), login()],
+    ],
+)
+@pytest.mark.parametrize("method", ["GET", "POST"])
+def test_password(method, headers):
+    status, answer, body = request(app(Network()), "/network", method, headers=headers)
+    assert (status, answer["content-type"]) == (401, "application/xml")
+    assert answer["www-authenticate"].startswith("Basic ")
+    assert b"192.168" not in body
+
+
+def test_other_requests():
+    network = Network()
+    # A password must not be sent without encryption
+    assert request(app(network), "/network", headers=[login()], scheme="http")[0] == 403
+    assert request(app(network), "/network", "PUT", headers=[login()])[0] == 405
+    assert send(network, FORM, headers=[(b"sec-fetch-site", b"cross-site")])[0] == 403
+    message = {"type": "http.disconnect"}
+    assert (
+        request(app(network), "/network", "POST", headers=[login()], messages=[message])[0] == 400
+    )
+    assert network.applied == []
+    with pytest.raises(ValueError, match="password check"):
+        WebApp(device, network=network)
