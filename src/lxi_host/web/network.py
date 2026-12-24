@@ -5,8 +5,9 @@ import re
 from collections.abc import Mapping, Sequence
 from copy import replace
 from dataclasses import dataclass
-from html import escape
 from typing import Protocol
+
+from .fields import checkbox, entry, notice
 
 NETWORK_PATH = "/network"
 
@@ -223,20 +224,14 @@ def network_form(settings: NetworkSettings, mistakes: Sequence[str], *, is_saved
     if settings.is_ipv4_enabled is False:
         # LXI wants the page to show no address then
         settings = replace(settings, ip_address="", subnet_mask="", gateway="")
-    message = ""
-    if is_saved:
-        message = '<p role="status">The settings are saved.</p>\n'
-    if mistakes:
-        items = "".join(f"<li>{escape(mistake)}</li>" for mistake in mistakes)
-        message = f'<div role="alert"><p>Nothing was changed:</p><ul>{items}</ul></div>\n'
     mdns = ""
     if settings.is_mdns_enabled is not None:
-        mdns = _checkbox(
+        mdns = checkbox(
             "mdns", "Announce the device on the network (mDNS)", settings.is_mdns_enabled
         )
     hislip = ""
     if settings.hislip_port is not None:
-        hislip = _input("hislip_port", "HiSLIP Port", str(settings.hislip_port), "Usually 4880")
+        hislip = entry("hislip_port", "HiSLIP Port", str(settings.hislip_port), "Usually 4880")
         hislip += "\n"
     ipv6 = "" if settings.ipv6 is None else _ipv6_fields(settings.ipv6)
     modes = _modes(
@@ -246,14 +241,14 @@ def network_form(settings: NetworkSettings, mistakes: Sequence[str], *, is_saved
         is_automatic=settings.is_automatic,
         is_enabled=settings.is_ipv4_enabled,
     )
-    return f"""{message}<form method="post" action="{NETWORK_PATH}">
-{_input("hostname", "Hostname", settings.hostname, "Empty for the default of the factory")}
-{_input("description", "Description", settings.description, "Empty for the default of the factory")}
+    return f"""{notice(mistakes, is_saved=is_saved)}<form method="post" action="{NETWORK_PATH}">
+{entry("hostname", "Hostname", settings.hostname, "Empty for the default of the factory")}
+{entry("description", "Description", settings.description, "Empty for the default of the factory")}
 {modes}
-{_input("ip_address", "Static IP Address", settings.ip_address, "For the manual mode")}
-{_input("subnet_mask", "Subnet Mask", settings.subnet_mask, "Such as 255.255.255.0")}
-{_input("gateway", "Default Gateway", settings.gateway, "Empty if there is none")}
-{_input("dns_servers", "DNS Servers", " ".join(settings.dns_servers), "Separated by spaces")}
+{entry("ip_address", "Static IP Address", settings.ip_address, "For the manual mode")}
+{entry("subnet_mask", "Subnet Mask", settings.subnet_mask, "Such as 255.255.255.0")}
+{entry("gateway", "Default Gateway", settings.gateway, "Empty if there is none")}
+{entry("dns_servers", "DNS Servers", " ".join(settings.dns_servers), "Separated by spaces")}
 {ipv6}{hislip}{mdns}<p><button>Save</button> <a href="/lxi">Back to the welcome page</a></p>
 </form>
 <p>If the address changes, this page is no longer available at the old one.</p>
@@ -265,7 +260,7 @@ def _ipv6_fields(settings: IPv6Settings) -> str:
         settings = replace(settings, ip_address="", gateway="")
     privacy = ""
     if settings.has_privacy is not None:
-        privacy = _checkbox(
+        privacy = checkbox(
             "ipv6_privacy", "Use temporary IPv6 addresses (privacy setting)", settings.has_privacy
         )
     length = str(settings.prefix_length)
@@ -277,9 +272,9 @@ def _ipv6_fields(settings: IPv6Settings) -> str:
         is_enabled=settings.is_enabled,
     )
     return f"""{modes}
-{_input("ipv6_address", "Static IPv6 Address", settings.ip_address, "For the manual mode")}
-{_input("ipv6_prefix_length", "Prefix Length", length, "Usually 64")}
-{_input("ipv6_gateway", "IPv6 Default Gateway", settings.gateway, "Empty if there is none")}
+{entry("ipv6_address", "Static IPv6 Address", settings.ip_address, "For the manual mode")}
+{entry("ipv6_prefix_length", "Prefix Length", length, "Usually 64")}
+{entry("ipv6_gateway", "IPv6 Default Gateway", settings.gateway, "Empty if there is none")}
 {privacy}"""
 
 
@@ -298,18 +293,3 @@ def _modes(
         for value, label in choices.items()
     )
     return f"<fieldset><legend>{legend}</legend>{modes}</fieldset>"
-
-
-def _checkbox(name: str, label: str, is_checked: bool) -> str:
-    checked = " checked" if is_checked else ""
-    return (
-        f'<p><label><input type="checkbox" name="{name}" value="on"{checked}> {label}</label></p>\n'
-    )
-
-
-def _input(name: str, label: str, value: str, hint: str) -> str:
-    return (
-        f'<p><label for="{name}">{label}</label>'
-        f'<input id="{name}" name="{name}" value="{escape(value)}" aria-describedby="{name}-hint">'
-        f'<small id="{name}-hint">{hint}</small></p>'
-    )

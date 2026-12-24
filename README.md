@@ -133,6 +133,21 @@ app = WebApp(identify, network=Network(), check_password=check_password)
 if they are right. The page is at `/network` and needs HTTPS. If the device has IPv6, add
 `ipv6=IPv6Settings()` to the settings.
 
+A device with LXI events, a trigger bus or IEEE 1588 also needs a page for these settings. It works
+the same way, is at `/sync`, and has the same password:
+
+```python
+class Synchronization:
+    async def read(self):
+        return SyncSettings(lxi_domain=events.domain)
+
+    async def apply(self, settings):
+        events.domain = settings.lxi_domain
+
+
+app = WebApp(identify, sync=Synchronization(), check_password=check_password)
+```
+
 Other programs can read and change the settings with the LXI API, if the program provides them with
 the methods of `lxi_host.web.DeviceSettings`:
 

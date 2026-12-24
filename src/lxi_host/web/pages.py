@@ -2,11 +2,13 @@
 
 import base64
 import mimetypes
-from collections.abc import Iterable
+from collections.abc import Mapping
 from html import escape
 from pathlib import Path
 
 from ..identification import LXI_VERSION, Identification, NetworkInterface
+from ..ptp import ClockStatus
+from .fields import table
 
 _STYLE = """
 :root { color-scheme: light dark; }
@@ -38,18 +40,21 @@ def welcome_page(
     device: Identification,
     logo: str | None,
     is_indicating: bool | None,
-    network_path: str | None,
+    links: Mapping[str, str],
     is_unsecure: bool,
+    clock: ClockStatus | None,
 ) -> str:
     """The page that shows what the device is and how to reach it.
 
-    is_indicating is None if there is no indicator, and network_path if there are no settings.
+    The links are the paths of the other pages by their names. is_indicating is None if there is no
+    indicator, and clock if the device doesn't have IEEE 1588.
     """
     description = device.user_description or (
         f"{device.manufacturer} {device.model} - {device.serial_number}"
     )
     functions = [f"{function.name} {function.version}" for function in device.extended_functions]
-    content = _table(
+    time = [] if clock is None else [("IEEE 1588 PTP Time", [clock.time_text])]
+    content = table(
         [
             ("LXI Device Model", [device.model]),
             ("Manufacturer", [device.manufacturer]),
@@ -58,6 +63,7 @@ def welcome_page(
             ("LXI Extended Functions", functions or ["None"]),
             ("LXI Version", [LXI_VERSION]),
             ("Firmware Revision", [device.firmware_revision]),
+            *time,
         ]
     )
     if is_unsecure:
@@ -68,8 +74,8 @@ def welcome_page(
     for interface in device.interfaces:
         name = f" {interface.name}" if interface.name else ""
         content += f"<h2>Network{escape(name)}</h2>\n{_interface(interface)}"
-    if network_path is not None:
-        content += f'<p><a href="{escape(network_path)}">Network settings</a></p>\n'
+    for name, path in links.items():
+        content += f'<p><a href="{escape(path)}">{escape(name)}</a></p>\n'
     if is_indicating is not None:
         content += _indicator(is_indicating)
     title = f"LXI – {device.manufacturer}-{device.model}-{device.serial_number}-{description}"
@@ -91,7 +97,7 @@ def _interface(interface: NetworkInterface) -> str:
     if hostname.endswith(".local"):
         # LXI wants to see the complete name, with the dot for the root domain
         hostname += "."
-    return _table(
+    return table(
         [
             ("Hostname", [hostname]),
             ("MAC Address", [interface.mac_address or ""]),
@@ -99,14 +105,6 @@ def _interface(interface: NetworkInterface) -> str:
             ("Instrument Address String", interface.address_strings),
         ]
     )
-
-
-def _table(rows: Iterable[tuple[str, Iterable[str]]]) -> str:
-    lines = [
-        f'<tr><th scope="row">{escape(name)}</th><td>{"<br>".join(map(escape, values))}</td></tr>'
-        for name, values in rows
-    ]
-    return "<table>\n" + "\n".join(lines) + "\n</table>\n"
 
 
 def page(title: str, heading: str, content: str, logo: str | None) -> str:
