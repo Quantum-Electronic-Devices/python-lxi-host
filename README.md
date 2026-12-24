@@ -6,6 +6,21 @@ hardware uses it to appear on the network as an LXI device.
 The library does not depend on a particular instrument. It is at an early stage, and nothing here
 has been tested for LXI conformance.
 
+<!-- START doctoc generated TOC please keep comment here to allow auto update -->
+<!-- DON'T EDIT THIS SECTION, INSTEAD RE-RUN doctoc TO UPDATE -->
+
+## Contents
+
+- [Planned parts](#planned-parts)
+- [Web pages](#web-pages)
+- [SCPI commands](#scpi-commands)
+- [Discovery](#discovery)
+- [Development](#development)
+- [Specifications](#specifications)
+- [Licence](#licence)
+
+<!-- END doctoc -->
+
 ## Planned parts
 
 - SCPI commands that call Python coroutines
