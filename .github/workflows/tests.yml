@@ -117,8 +117,8 @@ jobs:
     permissions:
       contents: read
     env:
-      # The commit of the validator to use
-      VALIDATOR: https://github.com/Quantum-Electronic-Devices/lxi-validator.git#8c1dc927a9627d6903d18c48e8b1b633a2e35f05583a93899337e0c3414a983c
+      # Built and published by the CI of the validator
+      VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:957c319cae951e05ab01eb2ec45653dd427a8fb5f57cbc9cd1df14b5523bb8ed
 
     steps:
     - name: Check out the repository
@@ -135,22 +135,23 @@ jobs:
       run: |
         python -m pip install --require-hashes --only-binary :all: -r requirements-dev.txt
         python -m pip install --no-deps --no-build-isolation -e .
-    - name: Build the validator
-      run: docker build --tag lxi-validator "${VALIDATOR}"
     - name: Start the example device
       run: |
+        # Multicast DNS doesn't work on 127.0.0.1
+        address="$(hostname --all-ip-addresses | cut --delimiter=' ' --fields=1)"
+        echo "ADDRESS=${address}" >> "${GITHUB_ENV}"
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj /CN=example.local \
           -keyout "${RUNNER_TEMP}/device.key" -out "${RUNNER_TEMP}/device.crt"
         # LXI prescribes ports 80 and 443, which are normally reserved for root
         sudo sysctl net.ipv4.ip_unprivileged_port_start=80
-        python tests/conformance/device.py "${RUNNER_TEMP}/device.crt" "${RUNNER_TEMP}/device.key" \
-          > "${RUNNER_TEMP}/device.log" 2>&1 &
+        python tests/conformance/device.py \
+          "${address}" "${RUNNER_TEMP}/device.crt" "${RUNNER_TEMP}/device.key" > "${RUNNER_TEMP}/device.log" 2>&1 &
         curl --insecure --silent --show-error --fail --output /dev/null \
-          --retry 20 --retry-delay 1 --retry-connrefused https://127.0.0.1/lxi
+          --retry 20 --retry-delay 1 --retry-connrefused "https://${address}/lxi"
     - name: Run the validator
       run: |
-        docker run --rm --network host --volume "${PWD}/tests/conformance:/conformance:ro" lxi-validator \
-          --known-faults /conformance/known-faults.txt 127.0.0.1
+        docker run --rm --network host --volume "${PWD}/tests/conformance:/conformance:ro" "${VALIDATOR}" \
+          --known-faults /conformance/known-faults.txt "${ADDRESS}"
     - name: Show the messages of the device
       if: ${{ failure() }}
       run: cat "${RUNNER_TEMP}/device.log"
