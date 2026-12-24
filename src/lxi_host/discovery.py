@@ -41,6 +41,8 @@ _PROBE_INTERVAL = 0.25
 _IPV4_SIZE = 4
 # How long a device that gives up its name needs to say so
 _GOODBYE_TIME = 0.5
+# How long another device that has to give up its names may take until it does so
+_YIELD_TIME = 3.0
 _NUMBERED_SERVICE_NAME = re.compile(r"(.+) \(([2-9]|[1-9][0-9]{1,3})\)", re.ASCII | re.DOTALL)
 
 _logger = logging.getLogger(__name__)
@@ -177,16 +179,17 @@ class Announcement:
             if keeps_hostname is keeps_service_name is None:
                 return
             if keeps_hostname is not False and keeps_service_name is not False:
-                # The goodbye of the other device also removes what is the same for both
-                await asyncio.sleep(_GOODBYE_TIME)
-                await asyncio.gather(
-                    *[await zeroconf.async_update_service(info) for info in self._infos]
-                )
+                await self._announce_again(zeroconf)
                 return
             await zeroconf.async_unregister_all_services()
             if keeps_hostname is False:
                 self._hostname_number += 1
             self._service_number += 1
+
+    async def _announce_again(self, zeroconf: AsyncZeroconf) -> None:
+        """Repair what the goodbye of a device with the same names has removed."""
+        await asyncio.sleep(_GOODBYE_TIME)
+        await asyncio.gather(*[await zeroconf.async_update_service(info) for info in self._infos])
 
     async def _watch_names(self, zeroconf: AsyncZeroconf) -> None:
         """Change the names when another device uses them too (RFC 6762, chapter 9).
@@ -204,9 +207,12 @@ class Announcement:
             has_news.clear()
 
     async def _resolve_conflict(self, zeroconf: AsyncZeroconf) -> None:
-        has_hostname_conflict = self._keeps_hostname(zeroconf) is not None
-        if not has_hostname_conflict and self._keeps_service_name(zeroconf) is None:
+        if not self._has_conflict(zeroconf):
             return
+        if await self._outlast(zeroconf):
+            await self._announce_again(zeroconf)
+            return
+        has_hostname_conflict = self._keeps_hostname(zeroconf) is not None
         old_names = self.service_name, self.hostname
         # A goodbye would also remove the services of the other device
         shared = [info for info in self._infos if self._get_other_servers(zeroconf, info)]
@@ -223,6 +229,24 @@ class Announcement:
             self.hostname,
         )
         await self._report_names()
+
+    def _has_conflict(self, zeroconf: AsyncZeroconf) -> bool:
+        keeps = self._keeps_hostname(zeroconf), self._keeps_service_name(zeroconf)
+        return keeps != (None, None)
+
+    async def _outlast(self, zeroconf: AsyncZeroconf) -> bool:
+        """Wait for the other device to give up the names, if this one may keep them.
+
+        If both gave them up, they could meet again at the next name. Return False if this device
+        has to give them up, also because the other one does not follow the rules.
+        """
+        end = asyncio.get_running_loop().time() + _YIELD_TIME
+        while self._has_conflict(zeroconf):
+            keeps = self._keeps_hostname(zeroconf), self._keeps_service_name(zeroconf)
+            if False in keeps or asyncio.get_running_loop().time() > end:
+                return False
+            await asyncio.sleep(_PROBE_INTERVAL)
+        return True
 
     async def _report_names(self) -> None:
         names = self.service_name, self.hostname
