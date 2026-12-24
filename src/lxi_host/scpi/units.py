@@ -2,6 +2,7 @@
 
 import math
 from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING, Any
 
@@ -10,7 +11,7 @@ from .parameters import Choice, Number, Parameter, Word, format_value
 from .quantities import convert, find_quantity, find_related_units, normalize_unit
 
 if TYPE_CHECKING:
-    from .instrument import Context, Instrument
+    from .instrument import Command, Context, Instrument
 
 # Other names of the units. The ones for the time are the only ones that UNIT:TIME knows.
 _ALIASES = {
@@ -23,19 +24,58 @@ _TIMES = {"HOUR": "HR", "MINute": "MIN", "SECond": "S"}
 _DIGITS = 15
 
 
+@dataclass(frozen=True)
+class LocalUnit:
+    """A command such as SOURce:VOLTage:UNIT, for a part of the instrument."""
+
+    command: "Command"
+    quantity: str
+    unit: str
+    """The unit that applies until the client chooses."""
+
+
 class Units:
     """The units in which one client writes and reads numbers without a unit."""
 
-    def __init__(self, defaults: Mapping[str, str] | None = None) -> None:
+    def __init__(
+        self, defaults: Mapping[str, str] | None = None, local_units: Sequence[LocalUnit] = ()
+    ) -> None:
         self._defaults = {} if defaults is None else defaults
         """The units that apply until the client chooses, by the quantity."""
+        self._local_units = local_units
         self._chosen: dict[str, str] = {}
+        self._chosen_locally: dict[tuple[str, tuple[int, ...]], str] = {}
+        """The units by the pattern of the command and its numeric suffixes."""
+        self._overrides: dict[str, str] = {}
+        """The units of a part of the instrument, by the quantity. They come first."""
 
     def reset(self) -> None:
         self._chosen.clear()
+        self._chosen_locally.clear()
 
     def choose(self, quantity: str, unit: str) -> None:
         self._chosen[quantity] = unit
+
+    def choose_locally(self, pattern: str, suffixes: tuple[int, ...], unit: str) -> None:
+        self._chosen_locally[pattern, suffixes] = unit
+
+    def find_part(self, header: str) -> "Units":
+        """Return the units for the command with this header."""
+        if not self._local_units:
+            return self
+        units = Units(self._defaults, self._local_units)
+        units._chosen, units._chosen_locally = self._chosen, self._chosen_locally
+        nodes = header.removesuffix("?").split(":")
+        # The longest path comes last and replaces the others
+        for end in range(2, len(nodes) + 1):
+            path = ":".join(nodes[:end])
+            for local_unit in self._local_units:
+                suffixes = local_unit.command.match(f"{path}:UNIT")
+                if suffixes is not None:
+                    key = local_unit.command.pattern, suffixes
+                    unit = self._chosen_locally.get(key, local_unit.unit)
+                    units._overrides[local_unit.quantity] = unit
+        return units
 
     def find(self, unit: str) -> str:
         """Return the unit that the client uses instead of this one."""
@@ -43,7 +83,7 @@ class Units:
         quantity = find_quantity(unit)
         if quantity is None:
             return unit
-        return self._chosen.get(quantity) or self._defaults.get(quantity, unit)
+        return {**self._defaults, **self._chosen, **self._overrides}.get(quantity, unit)
 
     def convert(self, value: float | Decimal, unit: str) -> float | Decimal:
         """Convert a number for an answer from this unit into the one of the client."""
@@ -75,7 +115,8 @@ class Units:
 
     def _add_suffix(self, value: float | Decimal, unit: str) -> Any:
         quantity = find_quantity(normalize_unit(unit))
-        return f"{format_value(value)} {unit}" if quantity in self._defaults else value
+        can_change = quantity in self._defaults or quantity in self._overrides
+        return f"{format_value(value)} {unit}" if can_change else value
 
     def _change(
         self,
@@ -110,22 +151,8 @@ def _find_unit(value: Any, parameter: Parameter) -> str:
     return ""
 
 
-def add_unit_commands(instrument: "Instrument", units: Sequence[str]) -> dict[str, str]:
-    """Add a command for the quantity of each unit. Return the units by the quantity."""
-    defaults: dict[str, str] = {}
-    for name in units:
-        unit = normalize_unit(name)
-        quantity = find_quantity(unit)
-        if quantity is None:
-            raise ValueError(f"{name} can't be converted into another unit")
-        if quantity in defaults:
-            raise ValueError(f"{name} and {defaults[quantity]} are for the same quantity")
-        defaults[quantity] = unit
-        _add_commands(instrument, quantity, unit)
-    return defaults
-
-
-def _add_commands(instrument: "Instrument", quantity: str, unit: str) -> None:
+def _find_names(quantity: str, unit: str) -> tuple[dict[str, str], dict[str, Word]]:
+    """Return the unit for each name that clients can use, and the name for each unit."""
     if quantity == "TIME":
         names = _TIMES
     else:
@@ -134,6 +161,31 @@ def _add_commands(instrument: "Instrument", quantity: str, unit: str) -> None:
     for name, target in names.items():
         # The first name is the one for the answers
         words.setdefault(target, Word(name))
+    return names, words
+
+
+def _find_quantity(unit: str) -> str:
+    quantity = find_quantity(unit)
+    if quantity is None:
+        raise ValueError(f"{unit} can't be converted into another unit")
+    return quantity
+
+
+def add_unit_commands(instrument: "Instrument", units: Sequence[str]) -> dict[str, str]:
+    """Add a command for the quantity of each unit. Return the units by the quantity."""
+    defaults: dict[str, str] = {}
+    for name in units:
+        unit = normalize_unit(name)
+        quantity = _find_quantity(unit)
+        if quantity in defaults:
+            raise ValueError(f"{name} and {defaults[quantity]} are for the same quantity")
+        defaults[quantity] = unit
+        _add_commands(instrument, quantity, unit)
+    return defaults
+
+
+def _add_commands(instrument: "Instrument", quantity: str, unit: str) -> None:
+    names, words = _find_names(quantity, unit)
 
     @instrument.command(f"UNIT:{quantity}", Choice(*names), ignores_lock=True)
     async def choose(context: "Context", name: Word) -> None:
@@ -142,3 +194,22 @@ def _add_commands(instrument: "Instrument", quantity: str, unit: str) -> None:
     @instrument.command(f"UNIT:{quantity}?")
     async def get_unit(context: "Context") -> Word:
         return words[context.units.find(unit)]
+
+
+def add_local_unit_command(instrument: "Instrument", path: str, name: str) -> LocalUnit:
+    unit = normalize_unit(name)
+    quantity = _find_quantity(unit)
+    names, words = _find_names(quantity, unit)
+    pattern = f"{path}:UNIT"
+
+    @instrument.command(pattern, Choice(*names), ignores_lock=True)
+    async def choose(context: "Context", name: Word) -> None:
+        context.units.choose_locally(pattern, context.suffixes, names[name])
+
+    command = instrument.commands[-1]
+
+    @instrument.command(f"{pattern}?")
+    async def get_unit(context: "Context") -> Word:
+        return words[context.units.find(unit)]
+
+    return LocalUnit(command, quantity, unit)

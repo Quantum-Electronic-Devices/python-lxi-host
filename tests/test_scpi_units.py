@@ -182,3 +182,45 @@ def test_saved_settings(bench):
     bench.ask("POW 0;*RCL 1")
     assert bench.values["POWer"] == 1
     assert bench.errors == "0"
+
+
+@pytest.fixture
+def local_bench():
+    bench = Bench()
+    bench.add("SOURce#:POWer[:LEVel]", Number("W", 0, 5), value=1.0)
+    bench.add("SOURce#:POWer:OFFSet:LEVel", Number("W"), value=0.001)
+    bench.instrument.add_unit_commands("W")
+    bench.instrument.add_local_unit_command("SOURce#:POWer", "DBM")
+    bench.instrument.add_local_unit_command("SOURce#:POWer:OFFSet", "DBUW")
+    return bench
+
+
+def test_local_unit(local_bench):
+    ask = local_bench.ask
+    assert ask("SOUR:POW:UNIT?;OFFS:UNIT?") == "DBM;DBUW"
+    # The more local unit comes first
+    assert ask("SOUR:POW?;POW:LEV?;OFFS:LEV?;:POW?") == "30.0;30.0;30.0;1.0"
+    assert ask("SOUR:POW? MAX") == "36.9897000433602"
+    ask("SOUR:POW 20")
+    assert local_bench.values["SOURce#:POWer[:LEVel]"] == pytest.approx(0.1)
+    assert ask("SOUR:POW:UNIT W;:SOUR:POW?;POW:OFFS:LEV?") == "0.1;30.0"
+    # UNIT:POWer doesn't change it, and *RST does
+    assert ask("UNIT:POW DBW;:POW?;:SOUR:POW?") == "0.0;0.1"
+    assert ask("*RST;:SOUR:POW:UNIT?;:UNIT:POW?") == "DBM;W"
+    assert local_bench.errors == "0"
+
+
+def test_local_unit_of_each_channel(local_bench):
+    assert local_bench.ask("SOUR2:POW:UNIT W;:SOUR:POW?;:SOUR2:POW?") == "30.0;1.0"
+
+
+def test_saved_settings_with_a_local_unit():
+    bench = Bench()
+    bench.instrument.add_local_unit_command("POWer", "DBM")
+    bench.instrument.add_memory_commands(["POWer", "TEMPerature"])
+    assert bench.ask("*LRN?") == ":POWER 1.0 W;:TEMPERATURE 25.0"
+
+
+def test_wrong_local_unit():
+    with pytest.raises(ValueError, match="convert"):
+        Bench().instrument.add_local_unit_command("FREQuency", "HZ")

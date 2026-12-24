@@ -25,7 +25,7 @@ class Session:
         self.instrument = instrument
         self.user = user
         self.format = NumberFormat()
-        self.units = Units(instrument.default_units)
+        self.units = Units(instrument.default_units, instrument.local_units)
         self.status = Status(instrument.operation, instrument.questionable, instrument.registers)
         self.macros = Macros()
         self._clears = 0
@@ -82,14 +82,14 @@ class Session:
         if self.instrument.lock_owner not in (None, self.status) and not command.ignores_lock:
             raise ScpiError(-203, "another client has locked the instrument")
         self.instrument.check_access(command, self.status)
+        units = self.units.find_part(unit.header)
         if command.is_query and unit.parameters and not command.parameters:
             limits = self.instrument.find_limits(unit.header, unit.parameters)
             setting = self.instrument.find_setting(unit.header)
-            return format_value(self.units.convert_answer(limits, setting))
+            return format_value(units.convert_answer(limits, setting))
         context = Context(
-            self.instrument, self.user, self.status, suffixes, self.format, self.macros, self.units
+            self.instrument, self.user, self.status, suffixes, self.format, self.macros, units
         )
-        units = self.units
         parameters = unit.parameters
         direction = parameters[0].upper() if len(parameters) == 1 else ""
         if command.step and direction in ("UP", "DOWN"):
