@@ -399,6 +399,14 @@ this package should pin its libraries in the same way. After a change of the dep
 
     uv pip compile pyproject.toml --extra certificates --extra web --extra http2 --group build --group lint --group test --universal --python-version 3.13 --generate-hashes --upgrade -o requirements-dev.txt
 
+### Release
+
+Publish a GitHub release with a new tag, for example `0.1.0`. CI then tests the package and uploads it
+to [PyPI](https://pypi.org/project/lxi-host/). The tag is the version. Each commit on `master` goes to
+[TestPyPI](https://test.pypi.org/project/lxi-host/) as a development version.
+
+The secrets `TWINE_TOKEN` and `TWINE_TEST_TOKEN` of the repository contain the tokens for both.
+
 ## Specifications
 
 - [LXI specifications](https://public.lxistandard.org/specifications.html)

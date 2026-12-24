@@ -4,13 +4,16 @@ on:
   push:
     branches: [ master ]
   pull_request:
+  # The workflows that publish the package call this one, so that they only upload what was tested
+  workflow_call:
 
 # The jobs ask for the permissions they need
 permissions: {}
 
-# A new push to a pull request makes the running tests obsolete
+# A new push to a pull request makes the running tests obsolete. For a call, github.workflow is the name of the caller.
+# "tests" keeps this group apart from that of the caller.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-tests-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -90,6 +93,8 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       with:
         persist-credentials: false
+        # The version comes from the git tags
+        fetch-depth: 0
     - name: Set up Python
       uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
       with:
@@ -104,6 +109,7 @@ jobs:
       run: |
         python -m build --no-isolation
         python -m twine check --strict dist/*
+        ls dist  # Shows the version
     - name: Store the distribution
       uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
       with:

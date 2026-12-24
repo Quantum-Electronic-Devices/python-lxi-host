@@ -1,3 +1,5 @@
 * text=auto eol=lf
 # The LXI Consortium allows copies only if they are unaltered
 *.xsd -text
+# Tells setuptools-scm the version in the archives of GitHub, which have no tags
+.git_archival.txt export-subst
