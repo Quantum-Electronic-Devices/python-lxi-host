@@ -28,7 +28,7 @@ from .status import (
     add_register_commands,
     add_status_commands,
 )
-from .steps import add_step_commands
+from .steps import Step, add_step_commands
 from .system import add_system_commands
 from .units import LocalUnit, Units, add_local_unit_command, add_unit_commands
 
@@ -103,9 +103,9 @@ class Command:
     ) -> None:
         self.pattern = pattern
         self.handler = handler
-        self.is_query = pattern.endswith("?")
+        self.is_query: bool = pattern.endswith("?")
         self.is_background = is_background
-        self.ignores_lock = ignores_lock or self.is_query
+        self.ignores_lock: bool = ignores_lock or self.is_query
         """Whether clients can use it while another client has locked the instrument."""
         self.is_protected = is_protected
         """Whether a client needs the password first."""
@@ -121,13 +121,13 @@ class Command:
         steps = [parameter.step for parameter in parameters if isinstance(parameter, Number)]
         if any(steps) and (len(parameters) > 1 or self.is_query):
             raise ValueError(f"{pattern}: only a command with one parameter can have steps")
-        self.step = steps[0] if steps else None
+        self.step: Step | None = steps[0] if steps else None
         """What UP and DOWN do, or None if clients can't write them."""
 
         end = "?" if self.is_query else ""
         if _COMMON_PATTERN.fullmatch(pattern):
-            self.spellings = {pattern}
-            self.suffix_count = 0
+            self.spellings: set[str] = {pattern}
+            self.suffix_count: int = 0
             self._regex = re.compile(re.escape(pattern))
             return
         if not _PATTERN.fullmatch(pattern):
@@ -197,9 +197,9 @@ class Instrument:
         self._impedance = impedance
         if impedance is not None:
             self.impedance = impedance
-        self.operation = Conditions()
+        self.operation: Conditions = Conditions()
         """What the instrument is doing, for STATus:OPERation. See the class Operation."""
-        self.questionable = Conditions()
+        self.questionable: Conditions = Conditions()
         """What can't be relied on, for STATus:QUEStionable. See the class Questionable."""
         self.registers: list[RegisterDefinition] = []
         """See add_status_register()."""

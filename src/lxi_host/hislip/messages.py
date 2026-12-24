@@ -106,7 +106,7 @@ class HislipError(Exception):
         self.code = code
         self.type_number = type_number
         """The type of the message, if it is known."""
-        self.is_fatal = isinstance(code, FatalErrorCode)
+        self.is_fatal: bool = isinstance(code, FatalErrorCode)
 
     @property
     def reply(self) -> Message:

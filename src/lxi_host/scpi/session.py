@@ -24,10 +24,12 @@ class Session:
     def __init__(self, instrument: Instrument, user: str | None = None) -> None:
         self.instrument = instrument
         self.user = user
-        self.format = NumberFormat()
-        self.units = Units(instrument.default_units, instrument.local_units)
-        self.status = Status(instrument.operation, instrument.questionable, instrument.registers)
-        self.macros = Macros()
+        self.format: NumberFormat = NumberFormat()
+        self.units: Units = Units(instrument.default_units, instrument.local_units)
+        self.status: Status = Status(
+            instrument.operation, instrument.questionable, instrument.registers
+        )
+        self.macros: Macros = Macros()
         self._clears = 0
 
     @property

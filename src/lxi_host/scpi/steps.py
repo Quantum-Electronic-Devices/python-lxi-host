@@ -28,7 +28,7 @@ class Step:
     def __init__(self, increment: float, *, per_decade: float = 1, mode: str = "LINear") -> None:
         self.increment = increment
         self.per_decade = per_decade
-        self.mode = STEP_MODES.parse(mode)
+        self.mode: Word = STEP_MODES.parse(mode)
 
     def move(self, value: float, is_up: bool) -> Decimal:
         """Return the next value above or below this one."""

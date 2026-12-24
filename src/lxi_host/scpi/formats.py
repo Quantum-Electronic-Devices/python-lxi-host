@@ -39,8 +39,8 @@ class NumberFormat:
         self.reset()
 
     def reset(self) -> None:
-        self.type = _ASCII
-        self.length = 0
+        self.type: Word = _ASCII
+        self.length: int = 0
         self.byte_order = _NORMAL
         self.has_data_sets = False
 
