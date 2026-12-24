@@ -11,6 +11,7 @@ from ..clock import Clock, wait_until
 from ..event_log import EventLog
 from ._multicast import find_interfaces, open_receivers
 from .message import HEADER_SIZE, MAX_NAME_LENGTH, DataKind, EventMessage
+from .sender import EventSender
 
 _logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ class EventReceiver:
         domain: int = 0,
         clock: Clock | None = None,
         log: EventLog | None = None,
+        sender: EventSender | None = None,
         data_kinds: Collection[int] = (),
     ) -> None:
         """The interfaces are addresses of this device, by default all. Link-local addresses of IPv6
@@ -55,6 +57,9 @@ class EventReceiver:
         The clock is the one of IEEE 1588. Without it, the device can't know when the time of a
         message is, and responds at once. All messages are written to the log.
 
+        The sender is the one of the same device. Its own events don't come back to it over
+        multicast.
+
         LXI wants devices to ignore messages with data that they don't know. The data kinds are the
         numbers from 0 to 127 that the device knows.
         """
@@ -62,6 +67,7 @@ class EventReceiver:
         self._interfaces = interfaces
         self._clock = clock
         self._log = log
+        self._sender = sender
         self._data_kinds = {*DataKind, *data_kinds}
         self._responses: dict[str, _Response] = {}
         self._states: dict[str, bool] = {}
@@ -103,7 +109,7 @@ class EventReceiver:
         try:
             for sock in open_receivers(find_interfaces(self._interfaces), self.port):
                 transport, _ = await loop.create_datagram_endpoint(
-                    lambda: _UdpReceiver(self._receive), sock=sock
+                    lambda: _UdpReceiver(self._receive_packet), sock=sock
                 )
                 self._transports.append(transport)
         except BaseException:
@@ -119,6 +125,10 @@ class EventReceiver:
         for task in self._tasks:
             task.cancel()
         await asyncio.gather(*self._tasks, return_exceptions=True)
+
+    def _receive_packet(self, message: EventMessage, address: tuple[str, int]) -> None:
+        if self._sender is None or not self._sender.is_own(address):
+            self._receive(message, f"{address[0]} (UDP)")
 
     def _receive(self, message: EventMessage, origin: str) -> None:
         if message.domain != self.domain:
@@ -166,7 +176,7 @@ class EventReceiver:
 
 
 class _UdpReceiver(asyncio.DatagramProtocol):
-    def __init__(self, receive: Callable[[EventMessage, str], None]) -> None:
+    def __init__(self, receive: Callable[[EventMessage, tuple[str, int]], None]) -> None:
         self._receive = receive
 
     @override
@@ -176,7 +186,7 @@ class _UdpReceiver(asyncio.DatagramProtocol):
         except ValueError as error:
             _logger.info("Ignored a packet from %s: %s", addr[0], error)
             return
-        self._receive(message, f"{addr[0]} (UDP)")
+        self._receive(message, addr[:2])
 
 
 class _TcpServer(StreamServer):

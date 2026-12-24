@@ -30,6 +30,10 @@ class Interface(NamedTuple):
     def is_ipv6(self) -> bool:
         return ":" in self.address
 
+    @property
+    def family(self) -> socket.AddressFamily:
+        return socket.AF_INET6 if self.is_ipv6 else socket.AF_INET
+
 
 def find_interfaces(addresses: Sequence[str] | None) -> list[Interface]:
     """Return the interfaces with these addresses, or all."""
@@ -66,10 +70,30 @@ def open_receivers(interfaces: Sequence[Interface], port: int) -> list[socket.so
     return sockets
 
 
+def open_sender(interfaces: Sequence[Interface]) -> list[tuple[Interface, socket.socket]]:
+    """Return a socket for each interface. It has a port of its own."""
+    sockets = []
+    for interface in interfaces:
+        sock = socket.socket(interface.family, socket.SOCK_DGRAM)
+        try:
+            sock.setblocking(False)
+            if interface.is_ipv6:
+                sock.bind((interface.address, 0, 0, interface.scope))
+                sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_MULTICAST_IF, interface.scope)
+            else:
+                sock.bind((interface.address, 0))
+                address = socket.inet_aton(interface.address)
+                sock.setsockopt(socket.IPPROTO_IP, socket.IP_MULTICAST_IF, address)
+        except OSError as error:
+            sock.close()
+            _logger.warning("No events over multicast from %s: %s", interface.address, error)
+        else:
+            sockets.append((interface, sock))
+    return sockets
+
+
 def _open_receiver(interface: Interface, port: int) -> socket.socket:
-    sock = socket.socket(
-        socket.AF_INET6 if interface.is_ipv6 else socket.AF_INET, socket.SOCK_DGRAM
-    )
+    sock = socket.socket(interface.family, socket.SOCK_DGRAM)
     try:
         sock.setblocking(False)
         # Several programs of a computer can get the same multicast messages
