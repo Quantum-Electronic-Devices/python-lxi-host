@@ -24,7 +24,7 @@ class Unit(NamedTuple):
         return self.header.endswith("?")
 
 
-def _split(text: str, separator: str) -> Iterator[str]:
+def split(text: str, separator: str) -> Iterator[str]:
     """Split the text at each separator that is not inside a string or an expression."""
     start = 0
     depth = 0
@@ -58,7 +58,7 @@ def parse(message: str) -> Iterator[Unit]:
     allowed, so a message can end with a semicolon.
     """
     path = ":"
-    for text in _split(message, ";"):
+    for text in split(message, ";"):
         text = text.strip(WHITE_SPACE)
         if not text:
             continue
@@ -72,7 +72,7 @@ def parse(message: str) -> Iterator[Unit]:
             if not header.startswith(":"):
                 header = path + header
             path = header[: header.rindex(":") + 1]
-        parameters = [part.strip(WHITE_SPACE) for part in _split(rest[0], ",")] if rest else []
+        parameters = [part.strip(WHITE_SPACE) for part in split(rest[0], ",")] if rest else []
         if "" in parameters:
             raise ScpiError(-109, header)
         yield Unit(header, parameters)

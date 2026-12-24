@@ -50,6 +50,7 @@ MESSAGES = {
     -241: "Hardware missing",
     -291: "Out of memory",
     -292: "Referenced name does not exist",
+    -293: "Referenced name already exists",
     -300: "Device-specific error",
     -310: "System error",
     -350: "Queue overflow",

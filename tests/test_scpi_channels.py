@@ -6,6 +6,7 @@ from lxi_host.scpi import ChannelList, Identity, Instrument, ScpiError, Session
 
 SWITCH = ChannelList(range(1, 11))
 MATRIX = ChannelList(range(1, 3), range(1, 9))
+MODULES = {1: SWITCH, 20: MATRIX, 30: ChannelList(range(20_000))}
 
 
 @pytest.mark.parametrize(
@@ -38,6 +39,18 @@ def test_channels_with_two_dimensions(text, channels):
     assert MATRIX.parse(text) == channels
 
 
+@pytest.mark.parametrize(
+    ("text", "channels"),
+    [
+        ("(@1(3))", [(1, 3)]),
+        ("(@1(2:1, 5), 20 ( 1!7:1!8 ))", [(1, 2), (1, 1), (1, 5), (20, 1, 7), (20, 1, 8)]),
+        ("(@)", []),
+    ],
+)
+def test_channels_of_modules(text, channels):
+    assert ChannelList(modules=MODULES).parse(text) == channels
+
+
 def test_channels_with_gaps():
     assert ChannelList(range(10, 50, 10)).parse("(@10,40:20)") == [10, 40, 30, 20]
 
@@ -62,6 +75,18 @@ def test_channels_with_gaps():
         (MATRIX, "(@1)", -171),
         (MATRIX, "(@1!1:2)", -171),
         (MATRIX, "(@3!1)", -222),
+        (SWITCH, "(@1(1))", -171),
+        (ChannelList(modules=MODULES), "(@1)", -171),
+        (ChannelList(modules=MODULES), "(@1())", -171),
+        (ChannelList(modules=MODULES), "(@(1))", -171),
+        (ChannelList(modules=MODULES), "(@1(1)", -171),
+        (ChannelList(modules=MODULES), "(@1((1)))", -171),
+        (ChannelList(modules=MODULES), "(@1V(1))", -171),
+        (ChannelList(modules=MODULES), "(@1(1)2)", -171),
+        (ChannelList(modules=MODULES), "(@2(1))", -222),
+        (ChannelList(modules=MODULES), "(@1(11))", -222),
+        (ChannelList(modules=MODULES), "(@RELAYS(1))", -292),
+        (ChannelList(modules=MODULES), "(@30(0:5999),30(0:5999))", -223),
         (SWITCH, "(@" + ",".join(["1:10"] * 1001) + ")", -223),
         (ChannelList(range(10**9)), "(@0:999999999)", -223),
     ],
@@ -73,7 +98,7 @@ def test_wrong_channels(parameter, text, error):
 
 
 def test_instrument_without_channels():
-    with pytest.raises(ValueError, match="missing"):
+    with pytest.raises(ValueError, match="required"):
         ChannelList()
 
 
@@ -81,6 +106,7 @@ def run(channels, *messages):
     """Send messages from different clients. Return the answers, the first errors and the calls."""
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     channels.add_path_commands(instrument)
+    channels.add_module_commands(instrument)
     calls = []
 
     @instrument.command("ROUTe:CLOSe", channels)
@@ -129,6 +155,27 @@ def test_paths_with_two_dimensions():
     assert calls == [[(1, 1), (1, 2), (2, 1), (2, 2)]]
 
 
+def test_names_of_modules():
+    answers, errors, calls = run(
+        ChannelList(modules=MODULES),
+        "ROUT:MOD:DEF Relays,1;DEF MATRIX,20;CAT?",
+        "ROUT:MOD? MATRIX;PATH ALL,(@RELAYS(1:2),MATRIX(2!8));PATH? ALL",
+        "ROUT:MOD:DEL RELAYS;CAT?",
+        # The path has the number of the module
+        "ROUT:CLOS (@ALL)",
+        "ROUT:CLOS (@RELAYS(1))",
+        "ROUT:MOD:DEL:ALL;:ROUT:MOD:CAT?",
+    )
+    assert errors == [0, 0, 0, 0, -292, 0]
+    assert calls == [[(1, 1), (1, 2), (20, 2, 8)]]
+    assert [answer for answer in answers if answer] == [
+        '"RELAYS","MATRIX"',
+        "20;#220(@1(1),1(2),20(2!8))",
+        '"MATRIX"',
+        '""',
+    ]
+
+
 @pytest.mark.parametrize(
     ("message", "error"),
     [
@@ -139,6 +186,8 @@ def test_paths_with_two_dimensions():
         ("ROUT:PATH A,(@A)", -292),
         ("ROUT:PATH? A", -292),
         ("ROUT:PATH:DEL A", -292),
+        ("ROUT:MOD A,2", -222),
+        ("ROUT:MOD? A", -292),
         ("ROUT:PATH A,(@" + ",".join(["1:8"] * 1000) + ");:ROUT:CLOS (@A,A)", -223),
         (";".join(f":ROUT:PATH A{number},(@1)" for number in range(101)), -291),
     ],
@@ -147,3 +196,11 @@ def test_wrong_paths(message, error):
     _, errors, calls = run(ChannelList(range(1, 9)), message)
     assert errors == [error]
     assert calls == []
+
+
+@pytest.mark.parametrize(
+    "message", ["ROUT:MOD A,1;PATH A,(@1(1))", "ROUT:PATH A,(@1(1));MOD A,1;:ROUT:CLOS (@A)"]
+)
+def test_name_for_a_module_and_a_path(message):
+    _, errors, _ = run(ChannelList(modules=MODULES), message)
+    assert errors == [-293]

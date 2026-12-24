@@ -308,6 +308,14 @@ async def close_switches(context, channels):
     await hardware.close_switches(channels)
 ```
 
+If the instrument has modules, such as the cards of a switch box, clients write `(@2(1:4))` for module 2.
+`add_module_commands()` lets them give names to modules, with `ROUTe:MODule:DEFine RELAYS,2`:
+
+```python
+cards = ChannelList(modules={1: ChannelList(range(1, 9)), 2: ChannelList(range(1, 5))})
+cards.add_module_commands(instrument)
+```
+
 All clients share the names, and every client can change them. They are lost when the program ends.
 
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
