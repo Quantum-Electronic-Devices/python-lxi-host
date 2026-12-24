@@ -9,6 +9,7 @@ from collections.abc import Mapping
 from enum import IntEnum
 from typing import override
 
+from .._server import Host
 from .rpc import (
     AcceptStatus,
     Arguments,
@@ -41,39 +42,43 @@ class PortMapper(RpcServer):
     def __init__(
         self,
         programs: Mapping[tuple[int, int], int],
-        host: str | None = None,
+        host: Host = None,
         port: int = DEFAULT_PORT,
     ) -> None:
         """The programs are the TCP ports by program number and version. They can change."""
         super().__init__(host, port)
         self._programs = programs
-        self._udp_host = host or "0.0.0.0"
-        self._transport: asyncio.DatagramTransport | None = None
+        self._udp_hosts = [host] if host is None or isinstance(host, str) else host
+        self._transports: list[asyncio.DatagramTransport] = []
 
     @property
     def udp_port(self) -> int:
         """Differs from the TCP port only if that was 0."""
-        if self._transport is None:
+        if not self._transports:
             return self._port
-        port: int = self._transport.get_extra_info("sockname")[1]
+        port: int = self._transports[0].get_extra_info("sockname")[1]
         return port
 
     @override
     async def start(self) -> None:
         await super().start()
         try:
-            self._transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
-                lambda: _Datagrams(self), local_addr=(self._udp_host, self._port)
-            )
+            for host in self._udp_hosts:
+                # If the port is 0, the first address picks the one for all of them
+                address = host or "0.0.0.0", self.udp_port
+                transport, _ = await asyncio.get_running_loop().create_datagram_endpoint(
+                    lambda: _Datagrams(self), local_addr=address
+                )
+                self._transports.append(transport)
         except BaseException:
             await self.close()
             raise
 
     @override
     async def close(self) -> None:
-        if self._transport is not None:
-            self._transport.close()
-            self._transport = None
+        for transport in self._transports:
+            transport.close()
+        self._transports.clear()
         await super().close()
 
     def answer_datagram(self, message: bytes) -> bytes:

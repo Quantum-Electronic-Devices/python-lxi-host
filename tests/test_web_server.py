@@ -25,9 +25,9 @@ def identify():
     return Identification("Maker", "Model 1", "42", "1.0", [NetworkInterface()])
 
 
-async def get(port, path, context):
+async def get(port, path, context, host="127.0.0.1"):
     def request():
-        connection = http.client.HTTPSConnection("127.0.0.1", port, timeout=10, context=context)
+        connection = http.client.HTTPSConnection(host, port, timeout=10, context=context)
         try:
             connection.request("GET", path)
             response = connection.getresponse()
@@ -282,6 +282,19 @@ def test_reload_certificate(authority, client_context, tmp_path, http2):
         finally:
             for writer in writers:
                 writer.close()
+            await server.close()
+
+    asyncio.run(main())
+
+
+def test_several_addresses(files, client_context, addresses):
+    async def main():
+        server = WebServer(WebApp(identify), *files, addresses, 0, redirect_port=None)
+        await server.start()
+        try:
+            for host in addresses:
+                assert (await get(server.port, "/lxi", client_context, host))[0] == 200
+        finally:
             await server.close()
 
     asyncio.run(main())

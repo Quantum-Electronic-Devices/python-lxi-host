@@ -171,3 +171,22 @@ def test_arguments():
     assert arguments.unsigned() == 9
     with pytest.raises(RpcError):
         arguments.unsigned()
+
+
+def test_several_addresses(addresses):
+    async def run():
+        server = PortMapper(PROGRAMS, addresses, 0)
+        await server.start()
+        try:
+            for host in addresses:
+                transport, client = await asyncio.get_running_loop().create_datagram_endpoint(
+                    Client, remote_addr=(host, server.udp_port)
+                )
+                transport.sendto(call(3, *ASK_PORT))
+                async with asyncio.timeout(5):
+                    assert await client.replies.get() == reply(1234)
+                transport.close()
+        finally:
+            await server.close()
+
+    asyncio.run(run())

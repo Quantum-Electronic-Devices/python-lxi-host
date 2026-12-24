@@ -246,3 +246,18 @@ def test_too_many_clients(instrument):
             assert answer == b"1999.0\n"
 
     asyncio.run(main())
+
+
+def test_several_addresses(instrument, addresses):
+    async def main():
+        server = TcpServer(instrument, addresses, 0)
+        await server.start()
+        try:
+            for host in addresses:
+                client = await asyncio.open_connection(host, server.port)
+                assert await ask(client, b"SYST:VERS?\n") == b"1999.0\n"
+                client[1].close()
+        finally:
+            await server.close()
+
+    asyncio.run(main())

@@ -4,7 +4,7 @@ import asyncio
 import logging
 import socket
 import ssl
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 
 _logger = logging.getLogger(__name__)
 
@@ -12,13 +12,37 @@ _logger = logging.getLogger(__name__)
 _HANDSHAKE_TIMEOUT = 5
 _PORT_ATTEMPTS = 20
 
+type Host = str | Sequence[str] | None
+"""One or several addresses of the computer, or None for all."""
+
+
+async def listen_on_one_port(
+    bind: Callable[[int], Awaitable[asyncio.Server]], port: int
+) -> asyncio.Server:
+    """Call the function with a port that is free on all addresses, if the port is 0."""
+    server = await bind(port)
+    for _ in range(_PORT_ATTEMPTS):
+        ports = {sock.getsockname()[1] for sock in server.sockets}
+        if len(ports) == 1:
+            return server
+        # The system has picked a free port for each address, but clients only know one
+        server.close()
+        await server.wait_closed()
+        try:
+            server = await bind(ports.pop())
+        except OSError:
+            # Another program uses it on one of the addresses
+            server = await bind(0)
+    server.close()
+    raise OSError("There is no port that is free on all addresses")
+
 
 class StreamServer:
     """A TCP server. A subclass handles a connection in serve()."""
 
     def __init__(
         self,
-        host: str | Sequence[str] | None,
+        host: Host,
         port: int,
         *,
         buffer_size: int = 65536,
@@ -49,22 +73,7 @@ class StreamServer:
         """Start to listen. Raises an OSError if the port is in use."""
         if self._server is not None:
             raise RuntimeError("The server is already running")
-        server = await self._bind(self._port)
-        for _ in range(_PORT_ATTEMPTS):
-            ports = {sock.getsockname()[1] for sock in server.sockets}
-            if len(ports) == 1:
-                break
-            # The system has picked a free port for each address, but clients only know one
-            server.close()
-            await server.wait_closed()
-            try:
-                server = await self._bind(ports.pop())
-            except OSError:
-                # Another program uses it on one of the addresses
-                server = await self._bind(0)
-        else:
-            server.close()
-            raise OSError("There is no port that is free on all addresses")
+        server = await listen_on_one_port(self._bind, self._port)
         self._server = server
         await server.start_serving()
 

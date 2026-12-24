@@ -11,6 +11,7 @@ from typing import Any, override
 
 import uvicorn
 
+from .._server import Host, listen_on_one_port
 from .._tls import ReplaceableContext, create_ssl_context
 from .app import Send, get_host
 from .forms import Receive, Scope
@@ -32,7 +33,7 @@ class WebServer:
         app: Callable[..., Any],
         certificate: Path,
         key: Path,
-        host: str | None = None,
+        host: Host = None,
         port: int = DEFAULT_PORT,
         *,
         redirect_port: int | None = DEFAULT_REDIRECT_PORT,
@@ -40,8 +41,9 @@ class WebServer:
     ) -> None:
         """The certificate and its private key are PEM files.
 
-        Without a host, the server listens on all interfaces. Port 0 picks a free port. Clients
-        that use HTTP on the redirect port are sent to HTTPS. None turns this off.
+        The host can be several addresses. Without one, the server listens on all interfaces.
+        Port 0 picks a free port. Clients that use HTTP on the redirect port are sent to HTTPS. None
+        turns this off.
 
         HTTP/2 needs the extra "http2", which is zttp. Its authors call it experimental and not
         ready for production. It then also handles the clients that use HTTP/1.1.
@@ -142,10 +144,11 @@ def _config(app: Callable[..., Any], **options: Any) -> uvicorn.Config:
     )
 
 
-async def _listen(host: str | None, port: int) -> list[socket.socket]:
+async def _listen(host: Host, port: int) -> list[socket.socket]:
     """Open the port here, because uvicorn would end the program if it is in use."""
-    listener = await asyncio.get_running_loop().create_server(
-        asyncio.Protocol, host, port, start_serving=False
+    create_server = asyncio.get_running_loop().create_server
+    listener = await listen_on_one_port(
+        lambda port: create_server(asyncio.Protocol, host, port, start_serving=False), port
     )
     try:
         return [socket.fromfd(s.fileno(), s.family, s.type) for s in listener.sockets]

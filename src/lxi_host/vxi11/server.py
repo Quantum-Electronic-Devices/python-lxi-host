@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from enum import IntEnum
 from typing import override
 
-from .._server import StreamServer
+from .._server import Host, StreamServer
 from ..hislip.lock import InstrumentLock
 from ..scpi import Instrument, Session
 from . import port_mapper
@@ -84,7 +84,7 @@ class Vxi11Server(StreamServer):
     def __init__(
         self,
         instruments: Mapping[str, Instrument],
-        host: str | None = None,
+        host: Host = None,
         port: int = 0,
         *,
         abort_port: int = 0,
@@ -92,7 +92,8 @@ class Vxi11Server(StreamServer):
         max_message_length: int = 1 << 20,
         max_links: int = 64,
     ) -> None:
-        """Without a host, the server listens on all interfaces. Port 0 picks a free port.
+        """The host can be several addresses. Without one, the server listens on all interfaces.
+        Port 0 picks a free port.
 
         The clients find the port with the port mapper. None starts no port mapper, and is for
         clients that know the port. Clients can only search for devices if there is no host.
@@ -169,7 +170,7 @@ class _AbortServer(RpcServer):
     program = _ABORT_PROGRAM
     version = _VERSION
 
-    def __init__(self, links: Mapping[int, Link], host: str | None, port: int) -> None:
+    def __init__(self, links: Mapping[int, Link], host: Host, port: int) -> None:
         super().__init__(host, port)
         self._links = links
 

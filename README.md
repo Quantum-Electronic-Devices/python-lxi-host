@@ -290,6 +290,9 @@ A message ends with a newline. Without a login, `context.user` is `None`. A prog
 servers, each with its own instrument and port. Up to 64 clients can connect at the same time, which
 `max_clients` changes.
 
+All servers listen on every address of the computer. `host` restricts them to one address, or to
+several, such as `host=["192.168.1.2", "::1"]`.
+
 With a certificate, the server only accepts encrypted connections (TLS):
 
 ```python
