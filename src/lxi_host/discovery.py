@@ -6,7 +6,8 @@ This uses mDNS and DNS-SD (LXI Device Specification 1.6.2, chapter 10).
 import asyncio
 import ipaddress
 import logging
-from collections.abc import Callable, Mapping, Sequence
+import re
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any, cast, override
 
@@ -40,6 +41,7 @@ _PROBE_INTERVAL = 0.25
 _IPV4_SIZE = 4
 # How long a device that gives up its name needs to say so
 _GOODBYE_TIME = 0.5
+_NUMBERED_SERVICE_NAME = re.compile(r"(.+) \(([2-9]|[1-9][0-9]{1,3})\)", re.ASCII | re.DOTALL)
 
 _logger = logging.getLogger(__name__)
 
@@ -79,9 +81,9 @@ class Announcement:
 
     If another device already uses a name, or starts to use it later, a number is appended, such as
     "Name (2)" and "name-2". The attributes service_name and hostname hold the names in use after
-    start(). LXI wants them to be stored and used again after a restart, which is left to the
-    caller. After the network cable was plugged in again, call close() and then start(), because
-    another device may have taken the names in the meantime.
+    start(). LXI wants them to be stored and used again after a restart, for example with
+    save_names. After the network cable was plugged in again, call close() and then start(),
+    because another device may have taken the names in the meantime.
     """
 
     def __init__(
@@ -93,6 +95,7 @@ class Announcement:
         interfaces: Sequence[str] | InterfaceChoice = InterfaceChoice.All,
         *,
         only_local_clients: bool = False,
+        save_names: Callable[[str, str], Awaitable[None]] | None = None,
     ) -> None:
         """The addresses can be IPv4 and IPv6 addresses.
 
@@ -102,10 +105,16 @@ class Announcement:
 
         LXI Security wants only_local_clients. Then the device ignores everything that does not
         come from the subnet of one of its interfaces, which are looked up in start().
+
+        save_names gets the service name and the hostname each time they change because of another
+        device.
         """
         self.service_name = service_name
         self.hostname = hostname
-        self._wanted_service_name = service_name
+        # A stored name can already have a number
+        match = _NUMBERED_SERVICE_NAME.fullmatch(service_name)
+        self._wanted_service_name = match[1] if match else service_name
+        self._first_service_number = int(match[2]) if match else 1
         self._wanted_hostname = hostname
         self._addresses = {ipaddress.ip_address(address).packed for address in addresses}
         self._services = services
@@ -113,7 +122,10 @@ class Announcement:
         self._only_local_clients = only_local_clients
         self._zeroconf: AsyncZeroconf | None = None
         self._infos: list[ServiceInfo] = []
-        self._hostname_number = self._service_number = 1
+        self._hostname_number = 1
+        self._service_number = self._first_service_number
+        self._save_names = save_names
+        self._saved_names = service_name, hostname
         self._watcher: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -122,11 +134,13 @@ class Announcement:
             raise RuntimeError("The services are already announced")
         zeroconf = AsyncZeroconf(self._interfaces, ip_version=self._ip_version)
         self._zeroconf = zeroconf
-        self._hostname_number = self._service_number = 1
+        self._hostname_number = 1
+        self._service_number = self._first_service_number
         try:
             if self._only_local_clients:
                 await _ignore_remote_clients(zeroconf)
             await self._claim_names(zeroconf)
+            await self._report_names()
             self._watcher = asyncio.create_task(self._watch_names(zeroconf))
         except BaseException:
             await self.close()
@@ -208,6 +222,19 @@ class Announcement:
             self.service_name,
             self.hostname,
         )
+        await self._report_names()
+
+    async def _report_names(self) -> None:
+        names = self.service_name, self.hostname
+        if self._save_names is None or names == self._saved_names:
+            return
+        try:
+            await self._save_names(*names)
+        except Exception:
+            # The device can still be found, but may start with the old names the next time
+            _logger.exception("The new names could not be saved")
+        else:
+            self._saved_names = names
 
     def _keeps_hostname(self, zeroconf: AsyncZeroconf) -> bool | None:
         """Compare the addresses of all devices with this hostname. None if there is no other.
