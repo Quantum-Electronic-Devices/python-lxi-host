@@ -126,7 +126,7 @@ jobs:
       contents: read
     env:
       # Built and published by the CI of the validator
-      VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:01c5a49f241e1f5ceb00cd1b00e99458623dc422e9fba77c066ab39bae86f20e
+      VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:882762ed816de38d1f0a523875c865d12bc751000faca0e9f8bb61a300e497e0
       # Only the example device has it
       LXI_VALIDATOR_PASSWORD: example
 
@@ -159,6 +159,8 @@ jobs:
         done
         # LXI prescribes ports 80 and 443, which are normally reserved for root
         sudo sysctl net.ipv4.ip_unprivileged_port_start=80
+        # The validator sends a ping, which the runner only allows root
+        sudo sysctl net.ipv4.ping_group_range="0 2147483647"
         python tests/conformance/device.py \
           "${address}" "${RUNNER_TEMP}/device.crt" "${RUNNER_TEMP}/device.key" "fe80::42%${interface}" fd00::42 \
           > "${RUNNER_TEMP}/device.log" 2>&1 &

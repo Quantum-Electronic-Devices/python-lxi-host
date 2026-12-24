@@ -13,6 +13,7 @@ import ipaddress
 import os
 import sys
 import tempfile
+import time
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
@@ -38,21 +39,29 @@ from lxi_host.configuration import (
 )
 from lxi_host.configuration import Service as WebService
 from lxi_host.discovery import Announcement, Service, identity_entries
+from lxi_host.events import EventReceiver
 from lxi_host.hislip import HislipServer, ScramKeys
 from lxi_host.identification import ExtendedFunction, Identification, NetworkInterface
-from lxi_host.scpi import Identity, Instrument, TcpServer
+from lxi_host.ptp import NANOSECONDS, ClockState, ClockStatus
+from lxi_host.scpi import Context, Identity, Instrument, TcpServer
+from lxi_host.timestamps import Timestamped, measure
 from lxi_host.vxi11 import Vxi11Server
-from lxi_host.web import IPv6Settings, NetworkSettings, WebApp
+from lxi_host.web import IPv6Settings, NetworkSettings, SyncSettings, WebApp
 from lxi_host.web.server import WebServer
 
 USER = "admin"
 PASSWORD = os.environ["LXI_VALIDATOR_PASSWORD"]
 SCRAM_KEYS = ScramKeys.from_password(PASSWORD)
+TAI_OFFSET = 37 * NANOSECONDS
+"""TAI is ahead of UTC by this since 2017, because it has no leap seconds."""
 IDENTITY = Identity("Example Maker", "Model 1", serial_number="42", firmware="1.0")
 
 
 def identify(
-    address: str, ipv6_addresses: Sequence[str], announcement: Announcement
+    address: str,
+    ipv6_addresses: Sequence[str],
+    announcement: Announcement,
+    lxi_domain: int,
 ) -> Identification:
     hostname = f"{announcement.hostname}.local"
     interfaces = [
@@ -69,8 +78,12 @@ def identify(
         )
     ]
     functions = [
+        ExtendedFunction("LXI Clock Synchronization", "1.1"),
+        ExtendedFunction("LXI Event Messaging", "1.1"),
         ExtendedFunction("LXI HiSLIP", "1.4"),
+        ExtendedFunction("LXI Timestamped Data", "1.0"),
         ExtendedFunction("LXI VXI-11 Discovery and Identification", "1.1"),
+        ExtendedFunction("LXI Wired Trigger Bus", "1.1"),
         SECURITY_FUNCTION,
     ]
     if ipv6_addresses:
@@ -92,6 +105,7 @@ def identify(
         interfaces,
         user_description=announcement.service_name,
         extended_functions=functions,
+        lxi_domain=lxi_domain,
     )
 
 
@@ -116,6 +130,32 @@ class NetworkPage:
 
     async def apply(self, settings: NetworkSettings) -> None:
         self._settings = settings
+
+
+class SyncPage:
+    """Changes the domain of the events. There is no trigger bus behind the other settings."""
+
+    def __init__(self, receiver: EventReceiver) -> None:
+        self._receiver = receiver
+        self._settings = SyncSettings(wired_or_bias=[False] * 8, clock_domain=0)
+
+    async def read(self) -> SyncSettings:
+        return replace(self._settings, lxi_domain=self._receiver.domain)
+
+    async def apply(self, settings: SyncSettings) -> None:
+        assert settings.lxi_domain is not None
+        self._receiver.domain = settings.lxi_domain
+        self._settings = settings
+
+
+def clock() -> int:
+    """The clock of the computer, which follows no other one."""
+    return time.time_ns() + TAI_OFFSET
+
+
+async def read_clock() -> ClockStatus:
+    name = "02-00-00-00-00-01"
+    return ClockStatus(clock(), ClockState.MASTER, name, name, traceability="HAND_SET")
 
 
 def add_automatic_addresses(ipv6: IPv6Addresses, addresses: Sequence[str]) -> IPv6Addresses:
@@ -177,6 +217,14 @@ class Settings:
         self._device_specific = configuration
 
 
+async def measure_with_time(context: Context) -> Timestamped:
+    return await measure(measure_voltage, clock)
+
+
+async def measure_voltage() -> float:
+    return 1.0
+
+
 async def check_password(user: str, password: str) -> bool:
     return user == USER and hmac.compare_digest(password.encode(), PASSWORD.encode())
 
@@ -204,7 +252,8 @@ async def main() -> None:
         "example",
         [address, *ipv6_addresses],
         services,
-        interfaces=[address],
+        # One of its addresses is enough to find the interface
+        interfaces=[address, *ipv6_addresses[:1]],
     )
     await announcement.start()
 
@@ -213,20 +262,24 @@ async def main() -> None:
             web_server.reload_certificate()
         hislip_server.reload_certificate()
 
+    event_receiver = EventReceiver(hosts, clock=clock)
     with tempfile.TemporaryDirectory() as directory:
         store = CertificateStore(Path(directory), certificate, key, on_change=reload_certificate)
         app = WebApp(
-            lambda: identify(address, ipv6_addresses, announcement),
+            lambda: identify(address, ipv6_addresses, announcement, event_receiver.domain),
             set_indicator=set_indicator,
             network=NetworkPage(bool(ipv6_addresses)),
             settings=Settings(address, ipv6_addresses),
             certificates=store,
+            sync=SyncPage(event_receiver),
+            read_clock=read_clock,
         )
         # Other programs of the computer can have the same port on another address
         web_servers = [
             WebServer(app, store.active_file, store.active_file, host=host) for host in hosts
         ]
         instrument = Instrument(IDENTITY)
+        instrument.command("MEASure:TIMed:VOLTage?")(measure_with_time)
         hislip_server = HislipServer(
             {"hislip0": instrument},
             certificate=store.active_file,
@@ -234,7 +287,12 @@ async def main() -> None:
             check_password=check_password,
             find_scram_keys=find_scram_keys,
         )
-        for server in (hislip_server, TcpServer(instrument), Vxi11Server({"inst0": instrument})):
+        for server in (
+            hislip_server,
+            event_receiver,
+            TcpServer(instrument),
+            Vxi11Server({"inst0": instrument}),
+        ):
             await server.start()
         for web_server in web_servers:
             await web_server.start()
