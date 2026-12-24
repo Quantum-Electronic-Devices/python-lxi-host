@@ -1,5 +1,6 @@
 """SCPI commands: from the text of a program message to a call of a Python coroutine."""
 
+from .channels import ChannelList
 from .errors import ErrorQueue, ScpiError
 from .instrument import Context, Identity, Instrument
 from .parameters import ArbitraryText, Boolean, Choice, Number, Text
@@ -10,6 +11,7 @@ from .tcp import TcpServer
 __all__ = [
     "ArbitraryText",
     "Boolean",
+    "ChannelList",
     "Choice",
     "Context",
     "ErrorQueue",
