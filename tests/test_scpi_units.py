@@ -1,10 +1,12 @@
 import math
+from decimal import Decimal
 
 import pytest
 from loops import run_shared
 
 from lxi_host.scpi import (
     Choice,
+    Context,
     Identity,
     Instrument,
     Number,
@@ -18,10 +20,10 @@ from lxi_host.scpi import (
 class Bench:
     """An instrument that keeps its settings, and one client of it."""
 
-    def __init__(self, impedance=None):
+    def __init__(self, impedance: float | None = None) -> None:
         identity = Identity("Maker", "Model 1", "42", "1.0")
         self.instrument = Instrument(identity, impedance=impedance)
-        self.values = {}
+        self.values: dict[str, object] = {}
         self.add("POWer", Number("W", 0, 5, default=1, step=Step(0.5)), value=1.0)
         self.add("TEMPerature", Number("CEL", 0, 50), value=25.0)
         self.add("FREQuency", Number("HZ", 0), value=50.0)
@@ -32,39 +34,44 @@ class Bench:
         self.instrument.command("MEASure:POWer?")(self.measure)
         self.session = Session(self.instrument)
 
-    def add(self, name, *parameters, value):
+    def add(
+        self,
+        name: str,
+        *parameters: Choice | Number | Numbers,
+        value: object,
+    ) -> None:
         self.values[name] = value
 
         @self.instrument.command(name, *parameters)
-        async def set_value(context, *values):
+        async def set_value(context: Context, *values: float | list[float]) -> None:
             self.values[name] = values if len(values) > 1 else values[0]
 
         @self.instrument.command(f"{name}?")
-        async def get_value(context):
+        async def get_value(context: Context) -> object:
             return self.values[name]
 
-    async def reset(self, context):
+    async def reset(self, context: Context) -> None:
         pass
 
-    async def measure(self, context):
+    async def measure(self, context: Context) -> float | Decimal:
         return context.units.convert(0.01, "W")
 
-    def ask(self, message):
+    def ask(self, message: str) -> str | None:
         return run_shared(self.session.execute(message))
 
     @property
-    def errors(self):
+    def errors(self) -> str | None:
         return self.ask(":SYST:ERR:CODE:ALL?")
 
 
 @pytest.fixture
-def bench():
+def bench() -> Bench:
     bench = Bench()
     bench.instrument.add_unit_commands("W", "CEL", "S")
     return bench
 
 
-def test_choose_unit(bench):
+def test_choose_unit(bench: Bench) -> None:
     assert bench.ask("UNIT:POW?;TEMP?;TIME?") == "W;CEL;SEC"
     assert bench.ask("UNIT:POW DBM;TEMP F;TIME MINUTE;:UNIT:POW?;TEMP?;TIME?") == "DBM;FAR;MIN"
     assert bench.ask("UNIT:TEMP C;TEMP?;:UNIT:POW WATT;POW?") == "CEL;W"
@@ -72,7 +79,7 @@ def test_choose_unit(bench):
     assert bench.errors == "-141"
 
 
-def test_setting(bench):
+def test_setting(bench: Bench) -> None:
     assert bench.ask("UNIT:POW DBM;TEMP K;:POW?;TEMP?;FREQ?") == "30.0;298.15;50.0"
     assert bench.ask("POW 20;TEMP 300;FREQ 60") is None
     assert bench.values["POWer"] == pytest.approx(0.1)
@@ -83,28 +90,28 @@ def test_setting(bench):
     assert bench.errors == "0"
 
 
-def test_limits(bench):
+def test_limits(bench: Bench) -> None:
     assert (
         bench.ask("UNIT:POW DBM;:POW? MIN;:POW? MAX;:POW? DEF") == "-9.9E+37;36.9897000433602;30.0"
     )
     # A client can send back what it has read
     assert bench.ask("POW 36.9897000433602") is None
-    assert bench.values["POWer"] == 5
+    assert bench.values.get("POWer") == 5
     bench.ask("POW -9.9E+37")
-    assert bench.values["POWer"] == 0
+    assert bench.values.get("POWer") == 0
     bench.ask("POW MAX")
-    assert bench.values["POWer"] == 5
+    assert bench.values.get("POWer") == 5
     assert bench.errors == "0"
     bench.ask("POW 37")
     assert bench.errors == "-222"
 
 
-def test_calculation(bench):
+def test_calculation(bench: Bench) -> None:
     bench.ask("UNIT:POW DBM;:POW (DEF-10)")
     assert bench.values["POWer"] == pytest.approx(0.1)
 
 
-def test_steps(bench):
+def test_steps(bench: Bench) -> None:
     """The steps are in the unit of the program, because 0.5 W is no fixed number of dB."""
     bench.ask("UNIT:POW DBM;:POW UP")
     assert bench.values["POWer"] == 1.5
@@ -113,7 +120,7 @@ def test_steps(bench):
     assert bench.values["POWer"] == 1.25
 
 
-def test_several_parameters(bench):
+def test_several_parameters(bench: Bench) -> None:
     assert bench.ask("UNIT:POW DBM;TIME MIN;:RAMP?;:RANG?") == "0.0,1.0,3;LOW,30.0"
     bench.ask("RAMP 10,2")
     assert bench.values["RAMP"] == (0.01, 120)
@@ -123,7 +130,7 @@ def test_several_parameters(bench):
     assert bench.ask("RAMP?") == "0.001"
 
 
-def test_lists(bench):
+def test_lists(bench: Bench) -> None:
     add_format_commands(bench.instrument)
     assert bench.ask("UNIT:POW DBM;:LIST?") == "30.0,20.0"
     bench.ask("LIST 10,1 W")
@@ -134,28 +141,28 @@ def test_lists(bench):
     assert bench.errors == "-222"
 
 
-def test_other_query(bench):
+def test_other_query(bench: Bench) -> None:
     assert bench.ask("MEAS:POW?;:UNIT:POW DBM;:MEAS:POW?") == "0.01;10.0"
 
 
 @pytest.mark.parametrize(
     ("value", "answer"), [(0, "-9.9E+37"), (-1, "9.91E+37"), (math.inf, "9.9E+37")]
 )
-def test_no_number_in_db(bench, value, answer):
+def test_no_number_in_db(bench: Bench, value: float, answer: str) -> None:
     bench.values["POWer"] = value
     assert bench.ask("UNIT:POW DBM;:POW?") == answer
 
 
-def test_reset(bench):
+def test_reset(bench: Bench) -> None:
     assert bench.ask("UNIT:POW DBM;*RST;:UNIT:POW?;:POW?") == "W;1.0"
 
 
-def test_clients_are_independent(bench):
+def test_clients_are_independent(bench: Bench) -> None:
     bench.ask("UNIT:POW DBM")
     assert run_shared(Session(bench.instrument).execute("POW?")) == "1.0"
 
 
-def test_default_unit():
+def test_default_unit() -> None:
     """The unit for the clients can be another one than the unit of the parameters."""
     bench = Bench()
     bench.instrument.add_unit_commands("dBm")
@@ -166,12 +173,12 @@ def test_default_unit():
 
 
 @pytest.mark.parametrize("units", [["HZ"], ["W", "DBM"]])
-def test_wrong_units(units):
+def test_wrong_units(units: list[str]) -> None:
     with pytest.raises(ValueError, match="convert|same quantity"):
         Bench().instrument.add_unit_commands(*units)
 
 
-def test_saved_settings(bench):
+def test_saved_settings(bench: Bench) -> None:
     """Another client can send the settings back, although it uses other units."""
     bench.instrument.add_memory_commands(["POWer", "FREQuency", "LIST"])
     settings = bench.ask("UNIT:POW DBM;*SAV 1;*LRN?")
@@ -186,7 +193,7 @@ def test_saved_settings(bench):
 
 
 @pytest.fixture
-def matched_bench():
+def matched_bench() -> Bench:
     """An instrument with an impedance."""
     bench = Bench(impedance=50)
     bench.add("VOLTage", Number("V", -10, 10), value=5.0)
@@ -194,7 +201,7 @@ def matched_bench():
     return bench
 
 
-def test_power_as_voltage(matched_bench):
+def test_power_as_voltage(matched_bench: Bench) -> None:
     ask = matched_bench.ask
     assert ask("POW 5 V;POW?;:VOLT 0.02 W;:VOLT?") == "0.5;1.0"
     assert ask("UNIT:POW VOLT;POW?;:UNIT:VOLT DBMW;VOLT?") == "V;DBM"
@@ -212,19 +219,19 @@ def test_power_as_voltage(matched_bench):
     assert matched_bench.errors == "0"
 
 
-def test_change_the_impedance(matched_bench):
+def test_change_the_impedance(matched_bench: Bench) -> None:
     matched_bench.instrument.impedance = 100
     matched_bench.ask("POW 5 V")
     assert matched_bench.values["POWer"] == 0.25
 
 
-def test_block_as_voltage(matched_bench):
+def test_block_as_voltage(matched_bench: Bench) -> None:
     add_format_commands(matched_bench.instrument)
     matched_bench.ask("UNIT:POW V;:FORM INT,8;:LIST #12\x05\x0a")
     assert matched_bench.values["LIST"] == [0.5, 2]
 
 
-def test_negative_voltage(matched_bench):
+def test_negative_voltage(matched_bench: Bench) -> None:
     """It has no matching power."""
     matched_bench.ask("POW -5 V")
     assert matched_bench.errors == "-222"
@@ -232,20 +239,20 @@ def test_negative_voltage(matched_bench):
     assert matched_bench.ask("UNIT:VOLT W;:VOLT?") == "9.91E+37"
 
 
-def test_without_impedance(bench):
+def test_without_impedance(bench: Bench) -> None:
     bench.ask("POW 5 V")
     bench.ask("UNIT:POW V")
     assert bench.errors == "-131,-141"
 
 
 @pytest.mark.parametrize("impedance", [0, -50, math.inf, math.nan])
-def test_wrong_impedance(impedance):
+def test_wrong_impedance(impedance: float) -> None:
     with pytest.raises(ValueError, match="positive"):
         Bench(impedance)
 
 
 @pytest.fixture
-def local_bench():
+def local_bench() -> Bench:
     bench = Bench()
     bench.add("SOURce#:POWer[:LEVel]", Number("W", 0, 5), value=1.0)
     bench.add("SOURce#:POWer:OFFSet:LEVel", Number("W"), value=0.001)
@@ -255,7 +262,7 @@ def local_bench():
     return bench
 
 
-def test_local_unit(local_bench):
+def test_local_unit(local_bench: Bench) -> None:
     ask = local_bench.ask
     assert ask("SOUR:POW:UNIT?;OFFS:UNIT?") == "DBM;DBUW"
     # The more local unit comes first
@@ -270,17 +277,17 @@ def test_local_unit(local_bench):
     assert local_bench.errors == "0"
 
 
-def test_local_unit_of_each_channel(local_bench):
+def test_local_unit_of_each_channel(local_bench: Bench) -> None:
     assert local_bench.ask("SOUR2:POW:UNIT W;:SOUR:POW?;:SOUR2:POW?") == "30.0;1.0"
 
 
-def test_saved_settings_with_a_local_unit():
+def test_saved_settings_with_a_local_unit() -> None:
     bench = Bench()
     bench.instrument.add_local_unit_command("POWer", "DBM")
     bench.instrument.add_memory_commands(["POWer", "TEMPerature"])
     assert bench.ask("*LRN?") == ":POWER 1.0 W;:TEMPERATURE 25.0"
 
 
-def test_wrong_local_unit():
+def test_wrong_local_unit() -> None:
     with pytest.raises(ValueError, match="convert"):
         Bench().instrument.add_local_unit_command("FREQuency", "HZ")

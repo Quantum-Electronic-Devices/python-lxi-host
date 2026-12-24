@@ -5,6 +5,7 @@ import pytest
 from loops import run_shared
 
 from lxi_host.scpi import (
+    Context,
     Identity,
     Instrument,
     Number,
@@ -15,40 +16,42 @@ from lxi_host.scpi import (
 
 
 class Bench:
-    def __init__(self):
+    def __init__(self) -> None:
         self.instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
-        self.trace = []
+        self.trace: list[float] | None = []
         add_format_commands(self.instrument)
 
         @self.instrument.command("TRACe?")
-        async def get_trace(context):
-            return context.format.encode(self.trace)
+        async def get_trace(context: Context) -> bytes | str:
+            return context.format.encode(self.trace or [])
 
         @self.instrument.command("TRACe", Number(), Numbers("V", maximum=100, optional=True))
-        async def set_trace(context, channel, voltages=None):
+        async def set_trace(
+            context: Context, channel: float, voltages: list[float] | None = None
+        ) -> None:
             self.trace = voltages
 
         @self.instrument.command("*RST")
-        async def reset(context):
+        async def reset(context: Context) -> None:
             pass
 
         self.session = Session(self.instrument)
 
-    def run(self, message):
+    def run(self, message: str) -> tuple[str | None, str]:
         return run_shared(self.session.execute(message)), self.session.errors.pop()
 
-    def ask(self, message):
+    def ask(self, message: str) -> str | None:
         answer, error = self.run(message)
         assert error.startswith("0,")
         return answer
 
 
 @pytest.fixture
-def bench():
+def bench() -> Bench:
     return Bench()
 
 
-def block(data):
+def block(data: bytes) -> str:
     return f"#{len(str(len(data)))}{len(data)}{data.decode('latin-1')}"
 
 
@@ -73,7 +76,7 @@ def block(data):
         ("REAL;:FORM:BORD SWAP;*RST", [1], "1"),
     ],
 )
-def test_answers(bench, command, numbers, answer):
+def test_answers(bench: Bench, command: str, numbers: list[float], answer: str) -> None:
     bench.trace = numbers
     assert bench.ask(f"FORM {command};:TRAC?") == answer
 
@@ -90,14 +93,14 @@ def test_answers(bench, command, numbers, answer):
         ("REAL,32", 1e39),
     ],
 )
-def test_numbers_that_do_not_fit(bench, command, number):
+def test_numbers_that_do_not_fit(bench: Bench, command: str, number: float) -> None:
     bench.trace = [number]
     answer, error = bench.run(f"FORM {command};:TRAC?")
     assert answer is None
     assert error.startswith("-222,")
 
 
-def test_settings_belong_to_one_client(bench):
+def test_settings_belong_to_one_client(bench: Bench) -> None:
     other = Session(bench.instrument)
     assert bench.ask("FORM?;:FORM:BORD?") == "ASC,0;NORM"
     assert bench.ask("FORM INT;:FORM:BORD SWAP;:FORM?;:FORM:BORD?") == "INT,16;SWAP"
@@ -107,7 +110,7 @@ def test_settings_belong_to_one_client(bench):
 @pytest.mark.parametrize(
     "parameters, error", [("INT,64", -224), ("ASC,18", -222), ("HEX,-1", -222), ("PACK", -141)]
 )
-def test_wrong_formats(bench, parameters, error):
+def test_wrong_formats(bench: Bench, parameters: str, error: int) -> None:
     assert bench.run(f"FORM {parameters}")[1].startswith(f"{error},")
     assert bench.ask("FORM?") == "ASC,0"
 
@@ -123,12 +126,12 @@ def test_wrong_formats(bench, parameters, error):
         ("INT", "#0\x00\n", [10]),
     ],
 )
-def test_numbers(bench, command, numbers, voltages):
+def test_numbers(bench: Bench, command: str, numbers: str, voltages: list[float]) -> None:
     assert bench.ask(f"FORM {command};:TRAC 1,{numbers}") is None
     assert bench.trace == voltages
 
 
-def test_no_numbers(bench):
+def test_no_numbers(bench: Bench) -> None:
     assert bench.ask("TRAC 1") is None
     assert bench.trace is None
 
@@ -146,13 +149,13 @@ def test_no_numbers(bench):
         (f"FORM REAL;:TRAC 1,{block(struct.pack('>d', -math.inf))}", -222),
     ],
 )
-def test_wrong_numbers(bench, command, error):
+def test_wrong_numbers(bench: Bench, command: str, error: int) -> None:
     assert bench.run(command)[1].startswith(f"{error},")
     assert bench.trace == []
 
 
-def test_numbers_come_last(bench):
-    async def handler(context):
+def test_numbers_come_last(bench: Bench) -> None:
+    async def handler(context: Context) -> None:
         pass
 
     with pytest.raises(ValueError):

@@ -1,41 +1,41 @@
 import pytest
 from loops import run_shared
 
-from lxi_host.scpi import Identity, Instrument, Number, Session
+from lxi_host.scpi import Context, Identity, Instrument, Number, Session
 
 
 class Bench:
-    def __init__(self, can_change=True):
+    def __init__(self, can_change: bool = True) -> None:
         self.instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
         self.password = "Secret"
-        self.offsets = []
+        self.offsets: list[float] = []
         self.instrument.add_password_commands(self.check, self.change if can_change else None)
 
         @self.instrument.command("OFFSet", Number(), protected=True)
-        async def set_offset(context, offset):
+        async def set_offset(context: Context, offset: float) -> None:
             self.offsets.append(offset)
 
         self.session = Session(self.instrument)
 
-    async def check(self, password):
+    async def check(self, password: str) -> bool:
         return password == self.password
 
-    async def change(self, password):
+    async def change(self, password: str) -> None:
         self.password = password
 
-    def ask(self, message, session=None):
+    def ask(self, message: str, session: Session | None = None) -> str | None:
         return run_shared((session or self.session).execute(message))
 
-    def errors(self):
+    def errors(self) -> str | None:
         return self.ask(":SYST:ERR:CODE:ALL?")
 
 
 @pytest.fixture
-def bench():
+def bench() -> Bench:
     return Bench()
 
 
-def test_protected_command(bench):
+def test_protected_command(bench: Bench) -> None:
     bench.ask("OFFS 1")
     assert bench.errors() == "-203"
     assert bench.ask("SYST:PASS:STAT?") == "0"
@@ -45,13 +45,13 @@ def test_protected_command(bench):
     assert bench.offsets == [2]
 
 
-def test_each_client_needs_the_password(bench):
+def test_each_client_needs_the_password(bench: Bench) -> None:
     bench.ask("SYST:PASS 'Secret'")
     bench.ask("OFFS 1", Session(bench.instrument))
     assert bench.offsets == []
 
 
-def test_wrong_password(bench):
+def test_wrong_password(bench: Bench) -> None:
     bench.ask("SYST:PASS 'secret';PASS:NEW 'secret','Other'")
     assert bench.errors() == "-221,-221"
     bench.ask("SYST:PASS 'Secret';PASS:CDIS 'secret'")
@@ -59,19 +59,19 @@ def test_wrong_password(bench):
     assert bench.ask("SYST:PASS:STAT?") == "1"
 
 
-def test_new_password(bench):
+def test_new_password(bench: Bench) -> None:
     bench.ask("SYST:PASS:NEW 'Secret','Other'")
     assert bench.ask("SYST:PASS 'Other';PASS:STAT?") == "1"
 
 
-def test_password_that_can_not_be_changed():
+def test_password_that_can_not_be_changed() -> None:
     bench = Bench(can_change=False)
     bench.ask("SYST:PASS:NEW 'Secret','Other'")
     assert bench.errors() == "-113"
     assert bench.password == "Secret"
 
 
-def test_password_during_a_lock(bench):
+def test_password_during_a_lock(bench: Bench) -> None:
     bench.instrument.add_lock_commands()
     bench.ask("SYST:LOCK:REQ?")
     other = Session(bench.instrument)
@@ -80,11 +80,11 @@ def test_password_during_a_lock(bench):
     assert bench.offsets == []
 
 
-def test_saved_settings(bench):
+def test_saved_settings(bench: Bench) -> None:
     """Without the password, a client can't change or read the setting with a memory either."""
 
     @bench.instrument.command("OFFSet?", protected=True)
-    async def get_offset(context):
+    async def get_offset(context: Context) -> int:
         return 5
 
     bench.instrument.add_memory_commands(["OFFSet"])

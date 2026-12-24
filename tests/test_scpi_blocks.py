@@ -1,7 +1,7 @@
 import pytest
 from loops import run_shared
 
-from lxi_host.scpi import Block, Identity, Instrument, ScpiError, Session, Text
+from lxi_host.scpi import Block, Context, Identity, Instrument, ScpiError, Session, Text
 from lxi_host.scpi.parser import find_line, split_lines
 
 ALL_BYTES = bytes(range(256))
@@ -19,7 +19,7 @@ BLOCK = "#3256" + ALL_BYTES.decode("latin-1")
         (BLOCK, ALL_BYTES),
     ],
 )
-def test_blocks(text, data):
+def test_blocks(text: str, data: bytes) -> None:
     assert Block().parse(text) == data
 
 
@@ -36,18 +36,18 @@ def test_blocks(text, data):
         ("#15Hello1", -161),
     ],
 )
-def test_wrong_blocks(text, number):
+def test_wrong_blocks(text: str, number: int) -> None:
     with pytest.raises(ScpiError) as info:
         Block().parse(text)
     assert info.value.number == number
 
 
 @pytest.fixture
-def session():
+def session() -> Session:
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
 
     @instrument.command("DATA?", Block(), Text(optional=True), Block(optional=True))
-    async def data(context, *values):
+    async def data(context: Context, *values: bytes | str) -> tuple[bytes | str, ...]:
         return values
 
     return Session(instrument)
@@ -64,16 +64,16 @@ def session():
         ("DATA? #15Hell", None),
     ],
 )
-def test_blocks_in_a_message(session, message, answer):
+def test_blocks_in_a_message(session: Session, message: str, answer: str | None) -> None:
     assert run_shared(session.execute(message)) == answer
 
 
-def test_lines_with_blocks():
+def test_lines_with_blocks() -> None:
     lines = [f"DATA? {BLOCK}", "DATA? 'it''s #19", 'A "B', "B #1x", "C #12\n\n", "D #0\n\n"]
     assert list(split_lines("\n \n".join(lines) + "\n")) == lines
     assert list(split_lines("\nC #12\n\n")) == ["C #12\n\n"]
 
 
-def test_end_of_an_incomplete_block():
+def test_end_of_an_incomplete_block() -> None:
     assert find_line("A #15\nB\n") == (10, 10)
     assert find_line("A #15\nB\n12;B #13\n", 10) == (19, 19)
