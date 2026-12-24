@@ -207,8 +207,7 @@ class _Client:
         self._links: dict[int, Link] = {}
         self._is_closed = False
         self._interrupts: InterruptChannel | None = None
-        # None marks the end of the connection
-        self._queue: asyncio.Queue[Call | None] = asyncio.Queue(_MAX_QUEUED_CALLS)
+        self._queue: asyncio.Queue[Call] = asyncio.Queue(_MAX_QUEUED_CALLS)
 
     async def serve(self) -> None:
         self._tasks.create_task(self._read())
@@ -221,7 +220,12 @@ class _Client:
                 self._interrupts.close()
 
     async def _run_calls(self) -> None:
-        while (call := await self._queue.get()) is not None:
+        while True:
+            try:
+                call = await self._queue.get()
+            except asyncio.QueueShutDown:
+                # The connection has ended
+                return
             try:
                 call.check(_CORE_PROGRAM, _VERSION)
                 reply = call.reply(await self._run(call.procedure, call.arguments))
@@ -246,7 +250,7 @@ class _Client:
         self._is_closed = True
         for link in self._links.values():
             link.note_disconnection()
-        await self._queue.put(None)
+        self._queue.shutdown()
 
     async def _run(self, procedure: int, arguments: Arguments) -> bytes:
         if procedure == _Procedure.NULL:

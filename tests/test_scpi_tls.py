@@ -4,7 +4,6 @@ import ssl
 import pytest
 import trustme
 
-from lxi_host import _server
 from lxi_host.scpi import Identity, Instrument, TcpServer
 
 IDENTITY = b"Maker,Model 1,42,1.0\n"
@@ -89,9 +88,8 @@ def test_reload_certificate(instrument, authority, context, tmp_path):
     run(server, main)
 
 
-def test_close_during_the_handshake(instrument, files, context, monkeypatch):
+def test_close_during_the_handshake(instrument, files, context):
     """Clients can't connect any more, and one that says nothing can't hold up the end."""
-    monkeypatch.setattr(_server, "_HANDSHAKE_TIMEOUT", 0.5)
     server = TcpServer(instrument, "127.0.0.1", 0, certificate=files[0], key=files[1])
 
     async def main():
@@ -105,7 +103,8 @@ def test_close_during_the_handshake(instrument, files, context, monkeypatch):
             writer.write(b"*IDN?\n")
             assert await reader.readline() == b""
             raise ConnectionResetError
-        await closing
+        async with asyncio.timeout(1):
+            await closing
         writer.close()
         silent.close()
 

@@ -1,5 +1,5 @@
 import base64
-from dataclasses import replace
+from copy import replace
 
 import pytest
 from test_web import device, request

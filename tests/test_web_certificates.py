@@ -1,5 +1,5 @@
 import re
-from dataclasses import replace
+from copy import replace
 
 import pytest
 import xmlschema

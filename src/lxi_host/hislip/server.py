@@ -274,8 +274,7 @@ class _Client:
         self._max_message_length = max_message_length
         self._max_answer_payload = max_message_length
 
-        # None marks the end of the connection
-        self._queue: asyncio.Queue[_Entry | None] = asyncio.Queue(_MAX_QUEUED_MESSAGES)
+        self._queue: asyncio.Queue[_Entry] = asyncio.Queue(_MAX_QUEUED_MESSAGES)
         self._interrupting: _Entry | None = None
         self._clears = 0
         self._is_clearing = False
@@ -322,7 +321,7 @@ class _Client:
             await self._read_synchronous()
             self._is_closed = True
             self._lock.signal.notify()
-            await self._queue.put(None)
+            self._queue.shutdown()
             await runner
         finally:
             setup_timer.cancel()
@@ -529,8 +528,12 @@ class _Client:
         return (self._completed_id - message_id) & 0xFFFFFFFF < 1 << 31
 
     async def _next_entry(self) -> _Entry | None:
+        """Return None at the end of the connection."""
         entry, self._interrupting = self._interrupting, None
-        return entry or await self._queue.get()
+        try:
+            return entry or await self._queue.get()
+        except asyncio.QueueShutDown:
+            return None
 
     async def _run(self, text: str, message_id: int) -> None:
         """Run a program message and send the answer, unless the client does not wait for it."""
@@ -552,16 +555,11 @@ class _Client:
         if not self._queue.empty():
             # The client has already sent something else instead of reading the answer
             self._interrupting = self._queue.get_nowait()
-            if self._interrupting is None:
-                self._queue.put_nowait(None)
-            else:
-                self._session.errors.push(ScpiError(-410))
-                next_id = self._interrupting.message.parameter
-                await self._send(self._synchronous, Message(MessageType.INTERRUPTED, 0, next_id))
-                await self._send(
-                    self._asynchronous, Message(MessageType.ASYNC_INTERRUPTED, 0, next_id)
-                )
-                return
+            self._session.errors.push(ScpiError(-410))
+            next_id = self._interrupting.message.parameter
+            await self._send(self._synchronous, Message(MessageType.INTERRUPTED, 0, next_id))
+            await self._send(self._asynchronous, Message(MessageType.ASYNC_INTERRUPTED, 0, next_id))
+            return
         await self._send_answer(answer, message_id)
 
     async def _send_answer(self, text: str, message_id: int) -> None:

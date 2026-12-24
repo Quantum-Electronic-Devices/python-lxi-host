@@ -5,7 +5,7 @@ The LXI API Extended Function 1.1 defines it in chapter 23.10.
 
 import ipaddress
 from collections.abc import Awaitable, Callable, Sequence
-from dataclasses import replace
+from copy import replace
 from typing import Any, NamedTuple, Protocol
 
 from ..configuration import (
