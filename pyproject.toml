@@ -59,7 +59,7 @@ exclude_also = ["if TYPE_CHECKING:", "raise NotImplementedError"]
 fail_under = 100
 
 [tool.mypy]
-files = ["src"]
+files = ["src", "tests"]
 python_version = "3.13"
 strict = true
 disallow_any_decorated = true
@@ -74,6 +74,11 @@ enable_error_code = [
     "redundant-expr",
     "truthy-bool",
 ]
+
+[[tool.mypy.overrides]]
+# It has no types. Only the tests use it.
+module = "scramp.*"
+ignore_missing_imports = true
 
 [tool.ruff]
 line-length = 100
