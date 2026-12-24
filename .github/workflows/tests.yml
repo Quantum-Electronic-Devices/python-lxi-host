@@ -48,8 +48,8 @@ jobs:
     - name: Run the tests
       run: python -m pytest --verbose
 
-  style:
-    name: Check the style and the types
+  pre-commit:
+    name: Run the pre-commit hooks
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -69,12 +69,14 @@ jobs:
     - name: Install dependencies
       run: |
         python -m pip install --require-hashes --only-binary :all: -r requirements-dev.txt
-    - name: Check the style
-      run: |
-        ruff check
-        ruff format --check
-    - name: Check the types
-      run: mypy
+    - name: Keep the environments of the hooks
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ~/.cache/pre-commit
+        # An environment only works with the Python version that created it
+        key: pre-commit-${{ env.pythonLocation }}-${{ hashFiles('.pre-commit-config.yaml') }}
+    - name: Run the pre-commit hooks
+      run: pre-commit run --all-files --show-diff-on-failure --color always
 
   build:
     name: Build distribution
@@ -168,7 +170,7 @@ jobs:
     name: CI passed
     needs:
     - tests
-    - style
+    - pre-commit
     - build
     - conformance
     # Always run: a skipped job counts as passed, so a failed job above must not skip this one

@@ -17,3 +17,14 @@ updates:
     # One PR for all packages. Most of them are only there because another one needs them.
     packages:
       patterns: [ "*" ]
+
+- package-ecosystem: pre-commit
+  # Updates the hooks in .pre-commit-config.yaml
+  directory: /
+  schedule:
+    interval: weekly
+  commit-message:
+    prefix: "[pre-commit] "
+  groups:
+    hooks:
+      patterns: [ "*" ]
