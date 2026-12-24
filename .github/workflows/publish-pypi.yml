@@ -25,7 +25,11 @@ jobs:
     if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    permissions: {}
+    environment:
+      name: pypi
+      url: https://pypi.org/project/lxi-host/
+    permissions:
+      id-token: write # Proves to PyPI that this workflow uploads the package
 
     steps:
     - name: Download the tested distribution
@@ -35,5 +39,3 @@ jobs:
         path: dist/
     - name: Upload it
       uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
-      with:
-        password: ${{ secrets.TWINE_TOKEN }}

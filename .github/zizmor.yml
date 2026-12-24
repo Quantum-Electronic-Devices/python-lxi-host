@@ -6,8 +6,3 @@ rules:
   # actionlint doesn't know the new "$/" syntax for workflows of the same repository yet
   self-repository:
     disable: true
-  # The uploads use tokens. Remove this once PyPI and TestPyPI have a trusted publisher for the package.
-  use-trusted-publishing:
-    ignore:
-    - publish-pypi.yml
-    - publish-test-pypi.yml

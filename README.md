@@ -405,7 +405,8 @@ Publish a GitHub release with a new tag, for example `0.1.0`. CI then tests the 
 to [PyPI](https://pypi.org/project/lxi-host/). The tag is the version. Each commit on `master` goes to
 [TestPyPI](https://test.pypi.org/project/lxi-host/) as a development version.
 
-The secrets `TWINE_TOKEN` and `TWINE_TEST_TOKEN` of the repository contain the tokens for both.
+Both need a [trusted publisher](https://docs.pypi.org/trusted-publishers/) for this repository, with the
+workflow `publish-pypi.yml` and the environment `pypi`, or `publish-test-pypi.yml` and `testpypi`.
 
 ## Specifications
 
