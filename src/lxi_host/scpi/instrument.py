@@ -131,8 +131,8 @@ class Instrument:
         left out, and # marks a numeric suffix: OUTPut#[:STATe]. It ends in ? for a query.
 
         The function is called with a Context and the value of each parameter. A query returns a
-        number, a bool, a str, a list of them, or ArbitraryText. To report an error, raise a
-        ScpiError.
+        number, a bool, a str, a Word, a list of them, or ArbitraryText. To report an error, raise
+        a ScpiError.
 
         Commands of different clients run at the same time, so the function has to use a lock
         where the hardware needs one. It must not block: use asyncio.to_thread() for blocking code.

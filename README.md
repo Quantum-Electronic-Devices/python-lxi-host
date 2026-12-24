@@ -284,7 +284,8 @@ answer = await Session(instrument, user="alice").execute("SOUR:VOLT 20 mV;:MEAS:
 ```
 
 A query can return a `str`, `bool`, `int`, `float`, `Decimal`, or a list of them. A `Decimal` keeps all
-of its digits.
+of its digits. For the words of a `Choice`, return the value that the command got, or a `Word` such as
+`Word("FIXed")`. The client gets the short form `FIX`, as SCPI requires.
 
 `ChannelList` is for lists of channels such as `(@1,2:4)`:
 

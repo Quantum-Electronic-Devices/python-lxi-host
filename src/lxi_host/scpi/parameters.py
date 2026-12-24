@@ -152,19 +152,27 @@ class Boolean:
         return abs(Number().parse(text)) >= 0.5
 
 
+class Word(str):
+    """A word such as FIXed. As an answer, it is sent in its short form, here FIX."""
+
+    @property
+    def short(self) -> str:
+        return split_mnemonic(self)[0]
+
+
 class Choice:
     """One of several words, given in the form FIXed. The value is the word as given here."""
 
     def __init__(self, *words: str, optional: bool = False) -> None:
         self.optional = optional
-        self._words: dict[str, str] = {}
+        self._words: dict[str, Word] = {}
         for word in words:
             for form in set(split_mnemonic(word)):
                 if form in self._words:
                     raise ValueError(f"{word} and {self._words[form]} are both written {form}")
-                self._words[form] = word
+                self._words[form] = Word(word)
 
-    def parse(self, text: str) -> str:
+    def parse(self, text: str) -> Word:
         if text.upper() not in self._words:
             raise ScpiError(-141 if _CHARACTER_DATA.fullmatch(text) else -104, text)
         return self._words[text.upper()]
@@ -192,6 +200,8 @@ class ArbitraryText(str):
 
 def format_value(value: Any) -> str:
     """Format what a query returned. A str is sent as it is, so quote it first if necessary."""
+    if isinstance(value, Word):
+        return value.short
     if isinstance(value, str):
         return value
     if isinstance(value, bool):

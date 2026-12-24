@@ -15,6 +15,7 @@ from lxi_host.scpi import (
     ScpiError,
     Session,
     Text,
+    Word,
 )
 from lxi_host.scpi.parser import parse
 
@@ -215,6 +216,8 @@ def test_number_of_parameters(instrument):
         (Decimal("NaN"), "9.91E+37"),
         (Decimal("Infinity"), "9.9E+37"),
         ([1, 2.5, "FIX"], "1,2.5,FIX"),
+        ([Word("FIXed"), Word("L125")], "FIX,L125"),
+        (Choice("FIXed", "SWEep").parse("sweep"), "SWE"),
     ],
 )
 def test_answers(instrument, value, text):
