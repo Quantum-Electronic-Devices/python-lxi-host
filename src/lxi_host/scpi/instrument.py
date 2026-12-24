@@ -5,9 +5,11 @@ import re
 import weakref
 from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import astuple, dataclass, field
+from datetime import UTC, datetime
 from itertools import product
 from typing import Any, override
 
+from .clock import add_clock_commands
 from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat, Numbers
 from .help import add_help_commands
@@ -314,6 +316,17 @@ class Instrument:
         also change it. Without encryption, everyone in the network can read the password.
         """
         add_password_commands(self, check_password, change_password)
+
+    def add_clock_commands(
+        self,
+        set_time: Callable[[datetime], Awaitable[None]] | None = None,
+        get_time: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
+        """Let clients read the clock with SYSTem:DATE?, :TIME? and :TZONe?, and set the time zone.
+
+        By default, it is the clock of the computer. With set_time, clients can also set the clock.
+        """
+        add_clock_commands(self, get_time, set_time)
 
     def find(self, header: str) -> tuple[Command, tuple[int, ...]]:
         """Return the command for a complete header, and its numeric suffixes."""
