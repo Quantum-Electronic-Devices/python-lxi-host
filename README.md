@@ -341,7 +341,8 @@ async def set_trace(context, voltages):
     await hardware.write_trace(voltages)
 ```
 
-Each `Number` can also be a calculation, such as `SOUR:VOLT (2*0.4+0.1)`.
+Each `Number` can also be a calculation, such as `SOUR:VOLT (2*0.4+0.1)`. Clients can use related units, such
+as `DBUV` for a `Number("V")`, and the function gets the value in V.
 
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
