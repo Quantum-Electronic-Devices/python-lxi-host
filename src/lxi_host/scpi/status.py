@@ -6,9 +6,9 @@ the second volume.
 
 import math
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from enum import IntFlag
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from .errors import MAX_NUMBER, MIN_NUMBER, ErrorQueue, ScpiError
 from .operations import PendingOperations
@@ -86,8 +86,22 @@ _EVENT_OF_HUNDRED = {
 }
 
 
+# The registers that can explain a bit in detail
+_REGISTER_NAMES: dict[Questionable, str] = {
+    Questionable.VOLTAGE: "VOLTage",
+    Questionable.CURRENT: "CURRent",
+    Questionable.TIME: "TIMe",
+    Questionable.POWER: "POWer",
+    Questionable.TEMPERATURE: "TEMPerature",
+    Questionable.FREQUENCY: "FREQuency",
+    Questionable.PHASE: "PHASe",
+    Questionable.MODULATION: "MODulation",
+    Questionable.CALIBRATION: "CALibration",
+}
+
 # Bit 15 is always 0
 _ALL_CONDITIONS = 0x7FFF
+_MAX_INSTRUMENT_NUMBER = 14
 _DEFAULT_FORMAT = Word("ASCii")
 _REGISTER_FORMATS = {"ASCii": "{}", "BINary": "#B{:b}", "HEXadecimal": "#H{:X}", "OCTal": "#Q{:o}"}
 
@@ -110,9 +124,9 @@ class Conditions:
     def value(self, value: int) -> None:
         if not 0 <= value <= _ALL_CONDITIONS:
             raise ValueError(f"{value} does not fit into 15 bits")
-        previous, self._value = self._value, int(value)
+        self._value = int(value)
         for register in self._registers:
-            register.note_change(previous, self._value)
+            register.note_change()
 
     def set(self, bits: int, active: bool = True) -> None:
         """Set or clear some bits, and leave the others as they are."""
@@ -123,26 +137,62 @@ class Conditions:
 
 
 class ConditionEvents:
-    """The conditions that have changed since a client last asked."""
+    """The conditions that have changed since a client last asked.
 
-    def __init__(self, conditions: Conditions, on_change: Callable[[], None]) -> None:
-        self.conditions = conditions
+    With a parent, it explains one bit of the parent, which is set while there are enabled events.
+    """
+
+    def __init__(
+        self,
+        conditions: Conditions,
+        on_change: Callable[[], None],
+        parent: "ConditionEvents | None" = None,
+        parent_bit: int = 0,
+    ) -> None:
+        self._conditions = conditions
         self._on_change = on_change
+        self._parent = parent
+        self._parent_bit = parent_bit
+        self._summaries = 0
+        """The bits that other registers explain, and that have enabled events there."""
+        self._previous = self.conditions
         self.events = 0
         self.mapped_errors: dict[int, int] = {}
         """The bit that each of these errors sets."""
-        self.preset()
+        self._set_masks()
         conditions.add_register(self)
 
+    @property
+    def conditions(self) -> int:
+        """What is the case right now."""
+        return self._conditions.value | self._summaries
+
     def preset(self) -> None:
-        self.enable = 0
+        self._set_masks()
+        self.report()
+
+    def _set_masks(self) -> None:
+        # What explains a bit in detail must reach this bit without any settings of the client
+        self.enable = 0 if self._parent is None else _ALL_CONDITIONS
         self.positive_transition = _ALL_CONDITIONS
         self.negative_transition = 0
 
-    def note_change(self, previous: int, value: int) -> None:
-        self.events |= value & ~previous & self.positive_transition
-        self.events |= previous & ~value & self.negative_transition
-        self._on_change()
+    def note_change(self) -> None:
+        previous, self._previous = self._previous, self.conditions
+        self.events |= self._previous & ~previous & self.positive_transition
+        self.events |= previous & ~self._previous & self.negative_transition
+        self.report()
+
+    def report(self) -> None:
+        """Pass a change of the events or of their mask on to the status byte."""
+        if self._parent is None:
+            self._on_change()
+        else:
+            self._parent.set_summary(self._parent_bit, bool(self.events & self.enable))
+
+    def set_summary(self, bit: int, active: bool) -> None:
+        self._summaries = self._summaries | bit if active else self._summaries & ~bit
+        self.note_change()
 
     def note_error(self, number: int) -> None:
         """Set the bit that the client has chosen for this error, if there is one."""
@@ -150,16 +200,33 @@ class ConditionEvents:
 
     def read_events(self) -> int:
         """Return the events and clear them."""
-        events, self.events = self.events, 0
+        events = self.events
+        self.clear()
         return events
+
+    def clear(self) -> None:
+        self.events = 0
+        self.report()
+
+
+class RegisterDefinition(NamedTuple):
+    """A register that explains one bit of another one in detail."""
+
+    name: str
+    parent: str
+    bit: int
+    conditions: Conditions
 
 
 class Status:
     """The errors and events that a client has not read yet, and which of them it wants to see."""
 
-    def __init__(self, operation: Conditions, questionable: Conditions) -> None:
-        self.operation = ConditionEvents(operation, self.update)
-        self.questionable = ConditionEvents(questionable, self.update)
+    def __init__(
+        self,
+        operation: Conditions,
+        questionable: Conditions,
+        definitions: Sequence[RegisterDefinition] = (),
+    ) -> None:
         self.errors = ErrorQueue(on_error=self._note_error)
         # A new client has not seen yet that the instrument was switched on
         self.events = Event.POWER_ON
@@ -173,6 +240,24 @@ class Status:
         self._message_available = False
         self._reasons = 0
         self._is_requesting = False
+        self.operation = ConditionEvents(operation, self.update)
+        self.questionable = ConditionEvents(questionable, self.update)
+        self._registers = {"OPERation": self.operation, "QUEStionable": self.questionable}
+        for name, parent, bit, conditions in definitions:
+            self._registers[name] = ConditionEvents(
+                conditions, self.update, self._registers[parent], bit
+            )
+
+    def find_register(self, name: str) -> ConditionEvents:
+        if name not in self._registers:
+            raise ScpiError(-114, name)
+        return self._registers[name]
+
+    def preset(self) -> None:
+        """Set the masks of the registers and of the queue as STATus:PRESet does."""
+        self.errors.preset()
+        for register in self._registers.values():
+            register.preset()
 
     @property
     def message_available(self) -> bool:
@@ -262,8 +347,9 @@ class Status:
         self.errors.clear()
         self.pending.drop_request()
         self.events = Event(0)
-        self.operation.events = 0
-        self.questionable.events = 0
+        # A cleared register can cause an event in its parent, which comes before it
+        for register in reversed(self._registers.values()):
+            register.clear()
 
 
 class _RegisterValue:
@@ -293,22 +379,25 @@ def _add_register_query(
         return context.status.format(read(context))
 
 
-def _add_condition_commands(
-    instrument: "Instrument", name: str, get: Callable[["Context"], ConditionEvents]
-) -> None:
-    """Add the commands of the operation or of the questionable status."""
+def _add_condition_commands(instrument: "Instrument", name: str) -> None:
+    """Add the commands of a register. Its name can end with # for a number."""
+
+    def get(context: "Context") -> ConditionEvents:
+        return context.status.find_register(name.replace("#", "".join(map(str, context.suffixes))))
 
     _add_register_query(
         instrument, f"STATus:{name}[:EVENt]?", lambda context: get(context).read_events()
     )
     _add_register_query(
-        instrument, f"STATus:{name}:CONDition?", lambda context: get(context).conditions.value
+        instrument, f"STATus:{name}:CONDition?", lambda context: get(context).conditions
     )
 
     def add_mask(mnemonic: str, attribute: str) -> None:
         @instrument.command(f"STATus:{name}:{mnemonic}", _RegisterValue(0xFFFF))
         async def set_mask(context: "Context", value: int) -> None:
-            setattr(get(context), attribute, value & _ALL_CONDITIONS)
+            register = get(context)
+            setattr(register, attribute, value & _ALL_CONDITIONS)
+            register.report()
 
         _add_register_query(
             instrument,
@@ -316,22 +405,63 @@ def _add_condition_commands(
             lambda context: getattr(get(context), attribute),
         )
 
-    @instrument.command(
-        f"STATus:{name}:MAP", _RegisterValue(14), Number(minimum=MIN_NUMBER, maximum=MAX_NUMBER)
-    )
-    async def map_error(context: "Context", bit: int, error: float) -> None:
-        get(context).mapped_errors[round(error)] = 1 << bit
-
     add_mask("ENABle", "enable")
     add_mask("PTRansition", "positive_transition")
     add_mask("NTRansition", "negative_transition")
 
 
+def _add_map_command(instrument: "Instrument", name: str) -> None:
+    @instrument.command(
+        f"STATus:{name}:MAP", _RegisterValue(14), Number(minimum=MIN_NUMBER, maximum=MAX_NUMBER)
+    )
+    async def map_error(context: "Context", bit: int, error: float) -> None:
+        context.status.find_register(name).mapped_errors[round(error)] = 1 << bit
+
+
+def add_register_commands(
+    instrument: "Instrument",
+    definitions: list[RegisterDefinition],
+    bit: Operation | Questionable,
+    number: int | None,
+) -> Conditions:
+    """Add a register that explains a bit in detail, and its commands."""
+    parent = "OPERation" if isinstance(bit, Operation) else "QUEStionable"
+    if bit in (Operation.INSTRUMENT_SUMMARY, Questionable.INSTRUMENT_SUMMARY):
+        if number is None or not 1 <= number <= _MAX_INSTRUMENT_NUMBER:
+            raise ValueError(f"The number of the instrument must be 1 to {_MAX_INSTRUMENT_NUMBER}")
+        summary = f"{parent}:INSTrument"
+        if not any(definition.name == summary for definition in definitions):
+            definitions.append(RegisterDefinition(summary, parent, bit, Conditions()))
+            _add_condition_commands(instrument, summary)
+            _add_condition_commands(instrument, f"{summary}:ISUMmary#")
+        name, parent, bit_value = f"{summary}:ISUMmary{number}", summary, 1 << number
+    else:
+        if number is not None:
+            raise ValueError("Only the instrument summary has numbers")
+        position = bit.bit_length() - 1
+        free_bits = range(8, 13) if isinstance(bit, Operation) else range(9, 13)
+        if isinstance(bit, Questionable) and bit in _REGISTER_NAMES:
+            name = _REGISTER_NAMES[bit]
+        elif bit.bit_count() == 1 and position in free_bits:
+            name = f"BIT{position}"
+        else:
+            raise ValueError(f"SCPI has no register for {bit!r}")
+        name, bit_value = f"{parent}:{name}", int(bit)
+    if any(definition.name == name for definition in definitions):
+        raise ValueError(f"There is already a register {name}")
+    if ":ISUMmary" not in name:
+        _add_condition_commands(instrument, name)
+    conditions = Conditions()
+    definitions.append(RegisterDefinition(name, parent, bit_value, conditions))
+    return conditions
+
+
 def add_status_commands(instrument: "Instrument") -> None:
     """Add the status commands that every instrument needs and that are the same for all."""
 
-    _add_condition_commands(instrument, "OPERation", lambda context: context.status.operation)
-    _add_condition_commands(instrument, "QUEStionable", lambda context: context.status.questionable)
+    for name in ("OPERation", "QUEStionable"):
+        _add_condition_commands(instrument, name)
+        _add_map_command(instrument, name)
 
     _add_register_query(instrument, "*ESE?", lambda context: context.status.event_enable)
     _add_register_query(instrument, "*ESR?", lambda context: context.status.read_events())
@@ -348,9 +478,7 @@ def add_status_commands(instrument: "Instrument") -> None:
 
     @instrument.command("STATus:PRESet")
     async def preset(context: "Context") -> None:
-        context.status.errors.preset()
-        context.status.operation.preset()
-        context.status.questionable.preset()
+        context.status.preset()
 
     @instrument.command("*CLS")
     async def clear(context: "Context") -> None:

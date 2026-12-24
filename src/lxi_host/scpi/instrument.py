@@ -11,7 +11,15 @@ from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat, Numbers
 from .help import add_help_commands
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
-from .status import Conditions, Status, add_status_commands
+from .status import (
+    Conditions,
+    Operation,
+    Questionable,
+    RegisterDefinition,
+    Status,
+    add_register_commands,
+    add_status_commands,
+)
 from .steps import add_step_commands
 from .system import add_system_commands
 
@@ -173,6 +181,8 @@ class Instrument:
         """What the instrument is doing, for STATus:OPERation. See the class Operation."""
         self.questionable = Conditions()
         """What can't be relied on, for STATus:QUEStionable. See the class Questionable."""
+        self.registers: list[RegisterDefinition] = []
+        """See add_status_register()."""
         self._commands: list[Command] = []
         self.command("*IDN?")(_identify)
         add_system_commands(self)
@@ -216,6 +226,20 @@ class Instrument:
             return handler
 
         return register
+
+    def add_status_register(
+        self, bit: Operation | Questionable, number: int | None = None
+    ) -> Conditions:
+        """Add a register that tells clients in detail what one bit stands for.
+
+        The program sets the 15 bits of the result as it needs them. If one of them is set, clients
+        see it in STATus:QUEStionable:VOLTage, for example, and also the bit VOLTAGE in
+        STATus:QUEStionable. The bits that are free for the instrument have the names BIT8 to BIT12.
+
+        For INSTRUMENT_SUMMARY, the number is the one of a logical instrument, and the register is
+        STATus:QUEStionable:INSTrument:ISUMmary1. Add all registers before the servers start.
+        """
+        return add_register_commands(self, self.registers, bit, number)
 
     @property
     def commands(self) -> list[Command]:

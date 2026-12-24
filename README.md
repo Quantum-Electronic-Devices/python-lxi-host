@@ -369,6 +369,16 @@ from lxi_host.scpi import Questionable
 instrument.questionable.set(Questionable.TEMPERATURE, sensor.is_too_hot)
 ```
 
+A register of its own can tell clients the details, here in `STATus:QUEStionable:VOLTage`. Its bits have
+the meaning that the program gives them:
+
+```python
+OVERLOAD = 1
+
+voltage = instrument.add_status_register(Questionable.VOLTAGE)
+voltage.set(OVERLOAD, hardware.is_overloaded)
+```
+
 HiSLIP and VXI-11 clients that have enabled it with `*SRE` get a service request (SRQ) when their
 status changes.
 
