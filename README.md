@@ -22,6 +22,7 @@ has been tested for LXI conformance.
 - [Web pages](#web-pages)
 - [SCPI commands](#scpi-commands)
 - [Discovery](#discovery)
+- [Event log](#event-log)
 - [Development](#development)
 - [Specifications](#specifications)
 - [Licence](#licence)
@@ -376,6 +377,27 @@ await announcement.close()
 ```
 
 A network reset (LCI) has to restore the default names, so delete the file then.
+
+## Event log
+
+`EventLog` keeps the last events of the device, until a client reads them:
+
+```python
+from lxi_host.event_log import EventLog
+
+log = EventLog(clock)
+log.add("The measurement has started")
+
+
+@instrument.command("SYSTem:EVENtlog[:NEXT]?")
+async def read_log(context):
+    # One entry after the other, and an empty string after the last one
+    return "'{}'".format("".join(log.read(1)).replace("'", "''"))
+```
+
+`clock()` returns the time of IEEE 1588 in nanoseconds. Without a clock, all times in the log are 0.
+`log.is_enabled`, `log.is_overwriting` and `log.clear()` control the log. LXI requires that clients can
+use them too.
 
 ## Development
 
