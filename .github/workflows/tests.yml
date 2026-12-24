@@ -152,10 +152,16 @@ jobs:
         echo "ADDRESS=${address}" >> "${GITHUB_ENV}"
         openssl req -x509 -newkey ec -pkeyopt ec_paramgen_curve:P-256 -noenc -subj /CN=example.local \
           -keyout "${RUNNER_TEMP}/device.key" -out "${RUNNER_TEMP}/device.crt"
+        # The runner has no IPv6 network, but its own addresses work without one
+        interface="$(ip -json route show default | jq --raw-output '.[0].dev')"
+        for ipv6_address in fe80::42 fd00::42; do
+          sudo ip -6 address add "${ipv6_address}/64" dev "${interface}" nodad
+        done
         # LXI prescribes ports 80 and 443, which are normally reserved for root
         sudo sysctl net.ipv4.ip_unprivileged_port_start=80
         python tests/conformance/device.py \
-          "${address}" "${RUNNER_TEMP}/device.crt" "${RUNNER_TEMP}/device.key" > "${RUNNER_TEMP}/device.log" 2>&1 &
+          "${address}" "${RUNNER_TEMP}/device.crt" "${RUNNER_TEMP}/device.key" "fe80::42%${interface}" fd00::42 \
+          > "${RUNNER_TEMP}/device.log" 2>&1 &
         curl --insecure --silent --show-error --fail --output /dev/null \
           --retry 20 --retry-delay 1 --retry-connrefused "https://${address}/lxi"
     - name: Run the validator
