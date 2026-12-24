@@ -64,10 +64,19 @@ type Handler = Callable[..., Awaitable[Any]]
 class Command:
     """A pattern such as OUTPut#[:STATe], and the coroutine function to call for it."""
 
-    def __init__(self, pattern: str, parameters: tuple[Parameter, ...], handler: Handler) -> None:
+    def __init__(
+        self,
+        pattern: str,
+        parameters: tuple[Parameter, ...],
+        handler: Handler,
+        is_background: bool = False,
+    ) -> None:
         self.pattern = pattern
         self.handler = handler
         self.is_query = pattern.endswith("?")
+        self.is_background = is_background
+        if self.is_query and is_background:
+            raise ValueError(f"{pattern}: a query can't run in the background")
         self._parameters = parameters
         optional = [parameter.optional for parameter in parameters]
         if optional != sorted(optional):
@@ -123,7 +132,9 @@ class Instrument:
         add_system_commands(self)
         add_status_commands(self)
 
-    def command(self, pattern: str, *parameters: Parameter) -> Callable[[Handler], Handler]:
+    def command(
+        self, pattern: str, *parameters: Parameter, background: bool = False
+    ) -> Callable[[Handler], Handler]:
         """Call the decorated coroutine function when a client sends this command.
 
         In the pattern, upper case letters are the short form, brackets mark a part that can be
@@ -133,6 +144,10 @@ class Instrument:
         number, a bool, a str, a Word, a list of them, or ArbitraryText. To report an error, raise
         a ScpiError.
 
+        The next command of a client waits until the function has ended. For something that takes
+        long, such as a sweep, use background=True. Then the client can do other things in the
+        meantime, and wait for the end with *OPC, *OPC? or *WAI.
+
         Commands of different clients run at the same time, so the function has to use a lock
         where the hardware needs one. It must not block: use asyncio.to_thread() for blocking code.
         """
@@ -140,7 +155,7 @@ class Instrument:
         def register(handler: Handler) -> Handler:
             if not inspect.iscoroutinefunction(handler):
                 raise TypeError(f"The function for {pattern} must be defined with async def")
-            command = Command(pattern, parameters, handler)
+            command = Command(pattern, parameters, handler, background)
             for other in self._commands:
                 if shared := command.spellings & other.spellings:
                     raise ValueError(f"{pattern} and {other.pattern} share {min(shared)}")

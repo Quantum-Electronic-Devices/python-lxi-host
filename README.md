@@ -313,6 +313,16 @@ All clients share the names, and every client can change them. They are lost whe
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 
+Each command waits for the end of the one before. For something that takes long, use
+`background=True`. Then the client can do other things in the meantime, and wait for the end with `*OPC`,
+`*OPC?` or `*WAI`:
+
+```python
+@instrument.command("INITiate", background=True)
+async def sweep(context):
+    await hardware.sweep()
+```
+
 The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
 the `SYSTem:ERRor` commands, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
 and `*TST?`. What they do depends on the instrument, so the program has to add them.
