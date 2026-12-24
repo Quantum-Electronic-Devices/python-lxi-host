@@ -23,6 +23,7 @@ MESSAGES = {
     -113: "Undefined header",
     -114: "Header suffix out of range",
     -120: "Numeric data error",
+    -121: "Invalid character in number",
     -123: "Exponent too large",
     -124: "Too many digits",
     -128: "Numeric data not allowed",
