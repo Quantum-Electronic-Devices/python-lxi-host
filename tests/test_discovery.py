@@ -68,10 +68,10 @@ def test_names_in_use_get_a_number():
             for device in (first, second, third):
                 await device.start()
             assert (first.service_name, first.hostname) == ("LXI test B", "lxi-test-b")
-            assert (second.service_name, second.hostname) == ("LXI test B-2", "lxi-test-b-2")
-            assert (third.service_name, third.hostname) == ("LXI test B-3", "lxi-test-b-3")
+            assert (second.service_name, second.hostname) == ("LXI test B (2)", "lxi-test-b-2")
+            assert (third.service_name, third.hostname) == ("LXI test B (3)", "lxi-test-b-3")
             for service_type in ("_lxi._tcp", "_http._tcp"):
-                info = await look_up("LXI test B-2", service_type)
+                info = await look_up("LXI test B (2)", service_type)
                 assert info.parsed_addresses() == ["192.0.2.2"]
             # The failed try with the first name leaves nothing behind
             assert await look_up("LXI test B", "_lxi._tcp") is None
@@ -162,7 +162,7 @@ def test_devices_that_start_at_the_same_moment(hostnames, monkeypatch):
         try:
             await asyncio.gather(first.start(), second.start())
             # Usually the comparison decides, but one can also be faster to take the hostname
-            assert {first.service_name, second.service_name} == {"LXI test H", "LXI test H-2"}
+            assert {first.service_name, second.service_name} == {"LXI test H", "LXI test H (2)"}
             expected = {"lxi-test-h", "lxi-test-h-2" if len(set(hostnames)) == 1 else "lxi-test-i"}
             assert {first.hostname, second.hostname} == expected
             for device, address in (first, "192.0.2.1"), (second, "192.0.2.2"):
@@ -223,9 +223,9 @@ def test_another_device_takes_the_names_later(names, hostname, caplog):
         async with NextMessage():
             other = await start_careless_device(*names)
         try:
-            assert (device.service_name, device.hostname) == ("LXI test N-2", hostname)
+            assert (device.service_name, device.hostname) == ("LXI test N (2)", hostname)
             for service_type in ("_lxi._tcp", "_http._tcp"):
-                info = await look_up("LXI test N-2", service_type)
+                info = await look_up("LXI test N (2)", service_type)
                 assert info.server == f"{hostname}.local."
                 assert info.parsed_addresses() == ["192.0.2.1"]
             # Nothing is left of the old name, except for the other device
