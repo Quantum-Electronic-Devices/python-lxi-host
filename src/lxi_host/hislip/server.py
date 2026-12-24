@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import NamedTuple, override
 
 from .._server import StreamServer
-from .._tls import create_ssl_context
+from .._tls import create_ssl_context, end_point_binding
 from ..scpi import Instrument, ScpiError, Session
 from .channel import Channel
 from .lock import InstrumentLock, LockResult, Signal
@@ -23,6 +23,7 @@ from .messages import (
     MessageType,
     read_message,
 )
+from .scram import MECHANISM, Scram, ScramKeyLookup
 
 DEFAULT_PORT = 4880
 # Major and minor version. Version 2.0 adds encryption and login.
@@ -79,6 +80,8 @@ class _Security(NamedTuple):
     requires_encryption: bool
     requires_login: bool
     check_password: PasswordCheck | None
+    find_scram_keys: ScramKeyLookup | None
+    end_point_binding: bytes = b""
 
 
 class HislipServer(StreamServer):
@@ -101,6 +104,7 @@ class HislipServer(StreamServer):
         key: Path | None = None,
         require_encryption: bool = False,
         check_password: PasswordCheck | None = None,
+        find_scram_keys: ScramKeyLookup | None = None,
         require_login: bool = False,
     ) -> None:
         """Without a host, the server listens on all interfaces. Port 0 picks a free port.
@@ -108,22 +112,28 @@ class HislipServer(StreamServer):
         With a certificate and its private key, which are PEM files, clients can encrypt the
         connection. If encryption is required, clients without it can't do anything.
 
-        With a password check, clients can log in once the connection is encrypted. If the login is
-        required, encryption is too. Otherwise, commands of other clients get None as the user.
+        With a password check or SCRAM keys, clients can log in once the connection is encrypted.
+        If the login is required, encryption is too. Otherwise, commands of other clients get None
+        as the user. With SCRAM, the password never leaves the client.
         """
         super().__init__(host, port)
         if (certificate is None) != (key is None):
             raise ValueError("The certificate and its key belong together")
         if require_encryption and certificate is None:
             raise ValueError("Encryption needs a certificate")
-        if check_password is not None and certificate is None:
-            raise ValueError("Passwords need encryption, and with it a certificate")
-        if require_login and check_password is None:
-            raise ValueError("A login needs a password check")
+        has_login = check_password is not None or find_scram_keys is not None
+        if has_login and certificate is None:
+            raise ValueError("A login needs encryption, and with it a certificate")
+        if require_login and not has_login:
+            raise ValueError("A login needs a password check or SCRAM keys")
         self._certificate = certificate
         self._key = key
         self._security = _Security(
-            None, require_encryption or require_login, require_login, check_password
+            None,
+            require_encryption or require_login,
+            require_login,
+            check_password,
+            find_scram_keys,
         )
         self._instruments = instruments
         self._max_message_length = max_message_length
@@ -138,7 +148,9 @@ class HislipServer(StreamServer):
         """Start to listen. Raises an OSError if the port is in use or a file can't be read."""
         if self._certificate is not None and self._key is not None:
             context = create_ssl_context(self._certificate, self._key)
-            self._security = self._security._replace(ssl_context=context)
+            self._security = self._security._replace(
+                ssl_context=context, end_point_binding=end_point_binding(self._certificate)
+            )
         await super().start()
 
     @override
@@ -386,6 +398,12 @@ class _Client:
                 FatalErrorCode.SECURE_CONNECTION_FAILED, "The last command is not finished"
             )
         mechanisms: dict[str, Mechanism] = {}
+        if (find_keys := self._security.find_scram_keys) is not None:
+            bindings = {"tls-server-end-point": self._security.end_point_binding}
+            if (tls_unique := self._synchronous.tls_unique) is not None:
+                bindings["tls-unique"] = tls_unique
+            mechanisms[f"{MECHANISM}-PLUS"] = Scram(find_keys, bindings, is_plus=True)
+            mechanisms[MECHANISM] = Scram(find_keys, bindings, is_plus=False)
         if self._security.check_password is not None:
             mechanisms["PLAIN"] = Plain(self._security.check_password)
         if not self._security.requires_login:
@@ -415,9 +433,12 @@ class _Client:
             raise HislipError(
                 FatalErrorCode.SECURE_CONNECTION_FAILED, "The login has a wrong format"
             ) from error
+        if isinstance(result, bytes):
+            self._login = login
+            return Message(MessageType.AUTHENTICATION_EXCHANGE, payload=result)
         self._session.user = result.user
         self._is_logged_in = True
-        return Message(MessageType.AUTHENTICATION_RESULT, 1)
+        return Message(MessageType.AUTHENTICATION_RESULT, 1, payload=result.data)
 
     async def _run_messages(self) -> None:
         program = bytearray()
