@@ -3,6 +3,7 @@
 from .channels import ChannelList
 from .errors import ErrorQueue, ScpiError
 from .expressions import NumericList
+from .formats import NumberFormat, Numbers, add_format_commands
 from .instrument import Context, Identity, Instrument
 from .parameters import ArbitraryText, Block, Boolean, Choice, Number, Text, Word
 from .session import Session
@@ -20,6 +21,8 @@ __all__ = [
     "Identity",
     "Instrument",
     "Number",
+    "NumberFormat",
+    "Numbers",
     "NumericList",
     "Operation",
     "Questionable",
@@ -28,4 +31,5 @@ __all__ = [
     "TcpServer",
     "Text",
     "Word",
+    "add_format_commands",
 ]

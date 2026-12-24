@@ -3,11 +3,12 @@
 import inspect
 import re
 from collections.abc import Awaitable, Callable
-from dataclasses import astuple, dataclass
+from dataclasses import astuple, dataclass, field
 from itertools import product
 from typing import Any, override
 
 from .errors import ErrorQueue, ScpiError
+from .formats import NumberFormat, Numbers
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
 from .status import Conditions, Status, add_status_commands
 from .system import add_system_commands
@@ -29,9 +30,9 @@ class Identity:
     firmware: str
 
     def __post_init__(self) -> None:
-        for field in astuple(self):
-            if not re.fullmatch(r"[ -~]+", field) or re.search(r"[,;]", field):
-                raise ValueError(f"{field!r} must be printable ASCII without comma or semicolon")
+        for text in astuple(self):
+            if not re.fullmatch(r"[ -~]+", text) or re.search(r"[,;]", text):
+                raise ValueError(f"{text!r} must be printable ASCII without comma or semicolon")
         if len(str(self)) > _MAX_IDENTITY_LENGTH:
             raise ValueError(f"{self} is longer than {_MAX_IDENTITY_LENGTH} characters")
 
@@ -51,6 +52,9 @@ class Context:
     """The errors and status registers of this client."""
     suffixes: tuple[int, ...] = ()
     """The number for each # in the pattern of the command. It is 1 if the client left it out."""
+
+    format: NumberFormat = field(default_factory=NumberFormat)
+    """How the client wants to get lists of numbers. See add_format_commands()."""
 
     @property
     def errors(self) -> ErrorQueue:
@@ -82,6 +86,8 @@ class Command:
         if optional != sorted(optional):
             raise ValueError(f"{pattern}: optional parameters must come last")
         self._required = optional.count(False)
+        if any(isinstance(parameter, Numbers) for parameter in parameters[:-1]):
+            raise ValueError(f"{pattern}: Numbers must be the last parameter")
 
         end = "?" if self.is_query else ""
         if _COMMON_PATTERN.fullmatch(pattern):
@@ -111,12 +117,20 @@ class Command:
     def parameters(self) -> tuple[Parameter, ...]:
         return self._parameters
 
-    def parse(self, texts: list[str]) -> list[Any]:
+    def parse(self, texts: list[str], number_format: NumberFormat) -> list[Any]:
         """Return the values of the parameters. Optional ones that are missing are left out."""
-        if len(texts) > len(self._parameters):
-            raise ScpiError(-108, texts[len(self._parameters)])
         if len(texts) < self._required:
             raise ScpiError(-109)
+        count = len(self._parameters)
+        last = self._parameters[-1] if self._parameters else None
+        if isinstance(last, Numbers) and len(texts) >= count:
+            values = self._parse_each(texts[: count - 1])
+            return [*values, last.parse_all(texts[count - 1 :], number_format)]
+        if len(texts) > count:
+            raise ScpiError(-108, texts[count])
+        return self._parse_each(texts)
+
+    def _parse_each(self, texts: list[str]) -> list[Any]:
         return [
             parameter.parse(text) for parameter, text in zip(self._parameters, texts, strict=False)
         ]

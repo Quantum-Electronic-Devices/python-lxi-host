@@ -321,6 +321,25 @@ All clients share the names, and every client can change them. They are lost whe
 If the program adds the query `SOURce:VOLTage?` too, clients can ask for the limits of the `Number` with
 `SOUR:VOLT? MAX` and `SOUR:VOLT? MIN`.
 
+Clients can get long lists of numbers faster as binary data. `add_format_commands()` lets each client choose
+the format with `FORMat REAL,32`, and `Numbers` accepts lists in this format too:
+
+```python
+from lxi_host.scpi import Numbers, add_format_commands
+
+add_format_commands(instrument)
+
+
+@instrument.command("TRACe:DATA?")
+async def get_trace(context):
+    return context.format.encode(await hardware.read_trace())
+
+
+@instrument.command("TRACe:DATA", Numbers("V", minimum=0, maximum=5))
+async def set_trace(context, voltages):
+    await hardware.write_trace(voltages)
+```
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 
