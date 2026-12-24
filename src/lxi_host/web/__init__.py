@@ -4,6 +4,7 @@ from .api import DeviceSettings
 from .app import WebApp
 from .network import IPv6Settings, NetworkConfiguration, NetworkSettings
 from .pending import Pending
+from .sync import SyncConfiguration, SyncSettings
 
 __all__ = [
     "DeviceSettings",
@@ -11,5 +12,7 @@ __all__ = [
     "NetworkConfiguration",
     "NetworkSettings",
     "Pending",
+    "SyncConfiguration",
+    "SyncSettings",
     "WebApp",
 ]

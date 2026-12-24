@@ -2,11 +2,13 @@
 
 import re
 from collections.abc import Awaitable, Callable, MutableMapping
+from functools import partial
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
+from ..ptp import ClockStatus
 from .api import (
     ConfigurationApi,
     DeviceSettings,
@@ -21,11 +23,13 @@ from .network import NETWORK_PATH, NetworkConfiguration, network_form, parse_set
 from .pages import page, read_logo, welcome_page
 from .problem import PROBLEM_SCHEMA_PATH
 from .response import Response, problem, wrong_method
+from .sync import SYNC_PATH, SyncConfiguration, parse_sync_settings, sync_form
 
 if TYPE_CHECKING:
     from ..certificate_store import CertificateStore
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
+type ReadClock = Callable[[], Awaitable[ClockStatus]]
 
 # Older clients look for the schema here (LXI API Extended Function 1.1, chapter 23.10.7)
 _OLD_SCHEMA_PATH = SCHEMA_PATH.removeprefix("/lxi/schemas")
@@ -37,6 +41,23 @@ _PAGE_HEADERS = {
         "base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ),
 }
+
+
+class _Configuration[Settings](Protocol):
+    async def read(self) -> Settings: ...
+    async def apply(self, settings: Settings) -> None: ...
+
+
+class _Show[Settings](Protocol):
+    def __call__(self, settings: Settings, mistakes: list[str], /, *, is_saved: bool) -> str: ...
+
+
+class _SettingsPage[Settings](NamedTuple):
+    path: str
+    title: str
+    configuration: _Configuration[Settings]
+    parse: Callable[[dict[str, str], Settings], tuple[Settings, list[str]]]
+    show: _Show[Settings]
 
 
 class WebApp:
@@ -57,6 +78,8 @@ class WebApp:
         settings: DeviceSettings | None = None,
         get_pending: GetPending | None = None,
         certificates: "CertificateStore | None" = None,
+        sync: SyncConfiguration | None = None,
+        read_clock: ReadClock | None = None,
         logo: Path | None = None,
     ) -> None:
         """The first function is called for each request, so its answer can change at any time.
@@ -75,6 +98,10 @@ class WebApp:
         or None once it is ready. It is called after each change, and when a client asks.
         With the certificates, they can also give the device a new one.
 
+        A device with events, a trigger bus or IEEE 1588 needs a page for their settings, which sync
+        reads and changes. It has the same password. With IEEE 1588, read_clock returns what the
+        pages tell about the clock.
+
         LXI requires its logo on the pages. The LXI Consortium licenses it to manufacturers, so it
         is not part of this library.
         """
@@ -87,12 +114,18 @@ class WebApp:
             check_password = settings.check_password
         if network is not None and check_password is None:
             raise ValueError("The network settings need a password check")
+        if sync is not None and check_password is None:
+            raise ValueError("The synchronization settings need a password check")
+        if read_clock is not None and sync is None:
+            raise ValueError("LXI requires the synchronization settings for the clock")
         if get_pending is not None and settings is None:
             raise ValueError("Only the settings can be pending")
         if certificates is not None and settings is None:
             raise ValueError("The certificates need the settings, which check the password")
         self._identify = identify
         self._network = network
+        self._sync = sync
+        self._read_clock = read_clock
         self._check_password = check_password
         self._set_indicator = set_indicator
         self._get_indicator = get_indicator
@@ -151,7 +184,16 @@ class WebApp:
             if not is_service_enabled(configuration, scope, service):
                 return problem(404, f"{service} is turned off")
         if scope["path"] == NETWORK_PATH and self._network is not None:
-            return await self._configure_network(self._network, scope, receive)
+            settings_page = _SettingsPage(
+                NETWORK_PATH, "Network settings", self._network, parse_settings, network_form
+            )
+            return await self._configure(settings_page, scope, receive)
+        if scope["path"] == SYNC_PATH and self._sync is not None:
+            clock = None if self._read_clock is None else await self._read_clock()
+            show = partial(sync_form, clock)
+            title = "Synchronization settings"
+            sync_page = _SettingsPage(SYNC_PATH, title, self._sync, parse_sync_settings, show)
+            return await self._configure(sync_page, scope, receive)
         api_handler = self._api.get(scope["path"])
         if api_handler is None and self._certificates is not None:
             api_handler = self._certificates.find(scope["path"])
@@ -177,20 +219,20 @@ class WebApp:
 
         The identification doesn't belong to any, so it is always there.
         """
-        if path in ("/", "/lxi", "/lxi/", NETWORK_PATH):
+        if path in ("/", "/lxi", "/lxi/", NETWORK_PATH, SYNC_PATH):
             return "Human-Interface"
         return "API-LXISecurity" if path in self._api or path.startswith("/lxi/api/") else None
 
-    async def _configure_network(
-        self, network: NetworkConfiguration, scope: Scope, receive: Receive
+    async def _configure[Settings](
+        self, settings_page: _SettingsPage[Settings], scope: Scope, receive: Receive
     ) -> Response:
         if scope["method"] not in ("GET", "HEAD", "POST"):
             return wrong_method("GET, HEAD, POST")
         assert self._check_password is not None
-        refusal = await refuse_unauthorized(scope, "Network settings", self._check_password)
+        refusal = await refuse_unauthorized(scope, settings_page.title, self._check_password)
         if refusal is not None:
             return refusal
-        settings = await network.read()
+        settings = await settings_page.configuration.read()
         mistakes: list[str] = []
         if scope["method"] == "POST":
             if not is_from_own_page(scope):
@@ -198,12 +240,13 @@ class WebApp:
             form = await read_form(receive)
             if form is None:
                 return problem(400, "The form is not valid")
-            settings, mistakes = parse_settings(form, settings)
+            settings, mistakes = settings_page.parse(form, settings)
             if not mistakes:
-                await network.apply(settings)
-                return Response(303, "text/plain", b"", {"Location": f"{NETWORK_PATH}?saved"})
-        content = network_form(settings, mistakes, is_saved=scope.get("query_string") == b"saved")
-        document = page("LXI – Network settings", "Network settings", content, self._logo)
+                await settings_page.configuration.apply(settings)
+                return Response(303, "text/plain", b"", {"Location": f"{settings_page.path}?saved"})
+        is_saved = scope.get("query_string") == b"saved"
+        content = settings_page.show(settings, mistakes, is_saved=is_saved)
+        document = page(f"LXI – {settings_page.title}", settings_page.title, content, self._logo)
         return _page(document, 400 if mistakes else 200)
 
     async def _indicate(self, form: dict[str, str]) -> Response:
@@ -231,9 +274,14 @@ class WebApp:
         if self._settings is not None:
             configuration = await read_with_mode(self._settings)
             is_unsecure = any(interface.unsecure_mode for interface in configuration.interfaces)
-        network_path = None if self._network is None else NETWORK_PATH
+        links = {}
+        if self._network is not None:
+            links["Network settings"] = NETWORK_PATH
+        if self._sync is not None:
+            links["Synchronization settings"] = SYNC_PATH
+        clock = None if self._read_clock is None else await self._read_clock()
         return _page(
-            welcome_page(self._identify(), self._logo, is_indicating, network_path, is_unsecure)
+            welcome_page(self._identify(), self._logo, is_indicating, links, is_unsecure, clock)
         )
 
     async def _identification(self, scope: Scope) -> Response:
