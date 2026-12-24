@@ -318,6 +318,9 @@ cards.add_module_commands(instrument)
 
 All clients share the names, and every client can change them. They are lost when the program ends.
 
+If the program adds the query `SOURce:VOLTage?` too, clients can ask for the limits of the `Number` with
+`SOUR:VOLT? MAX` and `SOUR:VOLT? MIN`.
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 
