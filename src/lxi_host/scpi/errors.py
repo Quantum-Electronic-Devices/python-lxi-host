@@ -42,6 +42,8 @@ MESSAGES = {
     -178: "Expression data not allowed",
     -200: "Execution error",
     -203: "Command protected",
+    -211: "Trigger ignored",
+    -213: "Init ignored",
     -220: "Parameter error",
     -221: "Settings conflict",
     -222: "Data out of range",

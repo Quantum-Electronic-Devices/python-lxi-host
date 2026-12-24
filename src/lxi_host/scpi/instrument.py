@@ -188,6 +188,8 @@ class Instrument:
         """What can't be relied on, for STATus:QUEStionable. See the class Questionable."""
         self.registers: list[RegisterDefinition] = []
         """See add_status_register()."""
+        self.reset_functions: list[Callable[[], Awaitable[None]]] = []
+        """The library calls them before the function that the program has for *RST."""
         self._commands: list[Command] = []
         self.command("*IDN?")(_identify)
         add_system_commands(self)
