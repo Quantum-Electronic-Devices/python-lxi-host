@@ -224,7 +224,8 @@ class Interface(Element):
         """Return True if LXI regards one of the settings as unsecure.
 
         This is the case for everything with which clients can control or configure the device
-        without encryption. A device can have more settings that are not in this document.
+        without encryption, and for IPv6 without the privacy mode. A device can have more settings
+        that are not in this document.
         """
         if not self.enabled:
             return False
@@ -236,12 +237,15 @@ class Interface(Element):
             if service.enabled
         ]
         hislip = self.hislip
+        ipv6 = None if self.network is None else self.network.ipv6
         return (
             self.other_unsecure_protocols_enabled
             or any(server.enabled for server in self.scpi_raw)
             or any(server.enabled and not server.tls_required for server in self.telnet)
             or (hislip is not None and hislip.enabled and not hislip.encryption_mandatory)
             or (self.vxi11 is not None and self.vxi11.enabled)
+            # The address of the device then contains its MAC address
+            or (ipv6 is not None and ipv6.enabled and not ipv6.privacy_mode_enabled)
             # The web pages send clients to HTTPS for everything that changes something
             or any(service.name != "Human-Interface" for service in services)
         )
