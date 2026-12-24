@@ -24,6 +24,7 @@ from lxi_host.configuration import (
     Network,
     Password,
     SCPIRaw,
+    Service,
     Telnet,
     read_schema,
 )
@@ -308,3 +309,35 @@ def test_unsecure_mode(interface, is_unsecure):
 
 def test_welcome_page_without_settings():
     assert b"Unsecure mode" not in request(WebApp(device), "/lxi")[2]
+
+
+@pytest.mark.parametrize(
+    ("path", "service"),
+    [
+        ("/", "Human-Interface"),
+        ("/lxi", "Human-Interface"),
+        ("/lxi/common-configuration", "API-LXISecurity"),
+        (COMMON, "API-LXISecurity"),
+        ("/lxi/identification", None),
+    ],
+)
+def test_services_that_are_turned_off(path, service):
+    names = ("Human-Interface", "API-LXISecurity")
+    enabled = tuple(Service(name, True) for name in names)
+    disabled = tuple(Service(name, name != service) for name in names)
+    first = replace(INTERFACE, http=(HTTP(services=disabled),), https=(HTTPS(services=disabled),))
+    second = replace(INTERFACE, name="LAN 2", https=(HTTPS(8443, services=enabled),))
+    settings = Settings(CommonConfiguration(True, interfaces=(first, second)))
+    for scheme, port, is_off in (
+        ("http", 80, True),
+        ("https", 443, True),
+        ("https", 8443, False),
+        # Not in the settings
+        ("https", 9000, False),
+        ("https", None, False),
+    ):
+        status, _, body = get(path, LOGIN, settings=settings, scheme=scheme, port=port)
+        if is_off and service is not None:
+            assert (status, service.encode() in body) == (404, True)
+        elif (scheme, path) != ("http", COMMON):
+            assert status in (200, 307)
