@@ -356,6 +356,23 @@ encryption nor a login. Its locks keep out only other VXI-11 clients.
 A command that is running is never cut off by its client, neither by a lost connection nor by a
 device clear. A device clear only drops the commands that have not started yet.
 
+### Measured data with timestamps
+
+With IEEE 1588, clients can get the time of each measurement too:
+
+```python
+from lxi_host.timestamps import measure
+
+
+@instrument.command("MEASure:TIMed:VOLTage?")
+async def measure_voltage_with_time(context):
+    return await measure(hardware.measure_voltage, clock)
+```
+
+The answer is the value, a comma and the time in seconds. `clock()` returns the time of IEEE 1588 in
+nanoseconds. If the hardware knows the time itself, return `Timestamped(value, time)` instead. `TimeSeries` is for
+values at regular intervals. LXI requires that the documentation of the device says how exact the times are.
+
 ## Discovery
 
 `Announcement` announces the services of the device on the network. If another device already uses a

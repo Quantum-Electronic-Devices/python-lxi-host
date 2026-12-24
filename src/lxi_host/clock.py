@@ -12,6 +12,12 @@ NANOSECONDS = 10**9
 _MAX_SLEEP = 1.0
 
 
+def format_time(time: int) -> str:
+    """Return nanoseconds as seconds. A float is not exact enough for this."""
+    seconds, nanoseconds = divmod(time, NANOSECONDS)
+    return f"{seconds}.{nanoseconds:09}"
+
+
 async def wait_until(clock: Clock, time: int) -> None:
     """Wait until the clock has reached a time. Returns at once if this is in the past."""
     while (remaining := time - clock()) > 0:  # noqa: ASYNC110

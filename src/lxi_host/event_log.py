@@ -1,9 +1,8 @@
 """The log of events that clients can read (LXI Event Log Extended Function 1.0, chapter 6.7)."""
 
 from collections import deque
-from collections.abc import Callable
 
-_NANOSECONDS = 10**9
+from .clock import Clock, format_time
 
 
 class EventLog:
@@ -11,7 +10,7 @@ class EventLog:
 
     def __init__(
         self,
-        clock: Callable[[], int] | None = None,
+        clock: Clock | None = None,
         *,
         size: int = 1024,
         is_overwriting: bool = True,
@@ -45,8 +44,8 @@ class EventLog:
             if not self.is_overwriting:
                 return
             self._entries.popleft()
-        seconds, nanoseconds = divmod(0 if self._clock is None else self._clock(), _NANOSECONDS)
-        self._entries.append(f"{seconds}.{nanoseconds:09} {' '.join(text.split())}")
+        time = 0 if self._clock is None else self._clock()
+        self._entries.append(f"{format_time(time)} {' '.join(text.split())}")
 
     def read(self, count: int | None = None) -> list[str]:
         """Remove the oldest entries from the log and return them. By default, these are all.

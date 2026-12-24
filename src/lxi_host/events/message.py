@@ -6,13 +6,14 @@ from dataclasses import dataclass
 from enum import IntEnum
 from typing import Self, override
 
+from ..clock import NANOSECONDS, format_time
+
 _MAGIC = b"LXI"
 # Magic value, domain, name, sequence, seconds, nanoseconds, their fraction, epoch and flags
 _HEADER = struct.Struct(">3sB16sIIIHHH")
 _FIELD = struct.Struct(">Hb")
 _LENGTH = struct.Struct(">H")
 _END = _LENGTH.pack(0)
-_NANOSECONDS = 10**9
 
 _IS_ERROR = 1 << 0
 _IS_TRUE = 1 << 2
@@ -85,11 +86,11 @@ class EventMessage:
             raise ValueError("The name must be ASCII")
         if not 0 <= self.domain <= 0xFF:
             raise ValueError("The domain must be from 0 to 255")
-        if self.time is not None and not 0 < self.time < _NANOSECONDS << 48:
+        if self.time is not None and not 0 < self.time < NANOSECONDS << 48:
             raise ValueError("IEEE 1588 can't represent this time")
 
     def to_bytes(self) -> bytes:
-        seconds, nanoseconds = divmod(self.time or 0, _NANOSECONDS)
+        seconds, nanoseconds = divmod(self.time or 0, NANOSECONDS)
         flags = (
             _IS_ERROR * self.is_error
             | _IS_TRUE * self.is_true
@@ -117,8 +118,7 @@ class EventMessage:
         if not self.is_stateless:
             parts.append("on" if self.is_true else "off")
         if self.time is not None:
-            seconds, nanoseconds = divmod(self.time, _NANOSECONDS)
-            parts.append(f"at {seconds}.{nanoseconds:09}")
+            parts.append(f"at {format_time(self.time)}")
         if self.is_error:
             parts.append("(error)")
         if self.is_acknowledgement:
@@ -135,9 +135,9 @@ class EventMessage:
         )
         if magic != _MAGIC:
             raise ValueError("This is not an LXI event message")
-        if nanoseconds >= _NANOSECONDS:
+        if nanoseconds >= NANOSECONDS:
             raise ValueError("The time is not valid")
-        time = (epoch << 32 | seconds) * _NANOSECONDS + nanoseconds
+        time = (epoch << 32 | seconds) * NANOSECONDS + nanoseconds
         return cls(
             name=name.rstrip(b"\0").decode("ascii"),
             is_true=bool(flags & _IS_TRUE),
