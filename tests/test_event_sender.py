@@ -278,5 +278,5 @@ def test_destinations_that_are_not_valid(path):
 
 
 def test_destination_without_a_host():
-    with pytest.raises(ValueError, match="needs a host"):
+    with pytest.raises(ValueError, match="has no output /LXI0"):
         EventSender().set_output("LAN0", "/LXI0")

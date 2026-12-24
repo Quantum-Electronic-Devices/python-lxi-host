@@ -40,6 +40,7 @@ has been tested for LXI conformance.
 - The LXI identification document and web pages
 - The LXI API, and the settings of the LXI Security extended function
 - VXI-11, for older clients
+- Events, their log, the trigger bus, and the clock of IEEE 1588 (PTP)
 
 ## Web pages
 
@@ -475,6 +476,43 @@ await sender.close()
 Here, all devices get the event as `LAN1` over UDP multicast, and the device 192.168.1.2 gets it over TCP with
 its own name. If the device also has a receiver, use `EventReceiver(sender=sender)`, so that it ignores its
 own events. LXI requires that users can set the domain and the outputs.
+
+### Trigger bus
+
+If the hardware has the wired trigger bus of LXI, the program connects it to the library:
+
+```python
+from lxi_host.trigger_bus import ChannelSettings, TriggerBus
+
+
+class Hardware:
+    async def configure(self, channel, settings):
+        await hardware.configure_channel(channel, settings)
+
+    def drive(self, channel, is_on):
+        hardware.set_channel(channel, is_on)
+
+
+bus = TriggerBus(Hardware(), log=log)
+await bus.start()
+await bus.configure(0, ChannelSettings(is_input=True))
+await bus.configure(1, ChannelSettings(is_output=True, is_wired_or=True))
+bus.on(0, trigger)
+bus.send(1, True)
+```
+
+When the hardware notices a change of a channel, the program calls `bus.receive(0, True)`. With
+`EventSender(trigger_bus=bus)`, outputs such as `/LXI1` send events to the bus. Exact signals have to be connected
+in the hardware, because Python can be late by some milliseconds.
+
+### Identification
+
+LXI requires that the identification document lists what the device has, for example with
+`ExtendedFunction("LXI Event Messaging", "1.0")`. The other names are `LXI Event Log`,
+`LXI Wired Trigger Bus`, `LXI Clock Synchronization` and `LXI Timestamped Data`, all with the version 1.0. A
+device with events also needs `Identification(lxi_domain=events.domain)`.
+
+### Security
 
 Events have neither encryption nor a login. If they are on, report the device as unsecure
 (`other_unsecure_protocols_enabled`).
