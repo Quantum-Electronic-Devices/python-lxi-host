@@ -255,6 +255,9 @@ async def measure_voltage(context):
 answer = await Session(instrument, user="alice").execute("SOUR:VOLT 20 mV;:MEAS:VOLT?")
 ```
 
+A query can return a `str`, `bool`, `int`, `float`, `Decimal`, or a list of them. A `Decimal` keeps all
+of its digits.
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 

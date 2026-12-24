@@ -1,5 +1,6 @@
 import asyncio
 import math
+from decimal import Decimal
 
 import pytest
 
@@ -201,6 +202,11 @@ def test_number_of_parameters(instrument):
         (0.25, "0.25"),
         (math.nan, "9.91E+37"),
         (-math.inf, "-9.9E+37"),
+        (Decimal("532.123456789012345678"), "532.123456789012345678"),
+        (Decimal("0.10"), "0.10"),
+        (Decimal("2E+9"), "2.0E+9"),
+        (Decimal("NaN"), "9.91E+37"),
+        (Decimal("Infinity"), "9.9E+37"),
         ([1, 2.5, "FIX"], "1,2.5,FIX"),
     ],
 )
