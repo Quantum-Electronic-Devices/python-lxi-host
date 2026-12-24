@@ -284,7 +284,8 @@ await server.close()
 ```
 
 A message ends with a newline. Without a login, `context.user` is `None`. A program can run several
-servers, each with its own instrument and port.
+servers, each with its own instrument and port. Up to 64 clients can connect at the same time, which
+`max_clients` changes.
 
 With a certificate, the server only accepts encrypted connections (TLS):
 

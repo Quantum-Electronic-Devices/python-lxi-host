@@ -29,12 +29,14 @@ class TcpServer(StreamServer):
         port: int = DEFAULT_PORT,
         *,
         max_message_length: int = 65536,
+        max_clients: int = 64,
         certificate: Path | None = None,
         key: Path | None = None,
         client_certificates: ClientCertificates | None = None,
         require_login: bool = False,
     ) -> None:
-        """Without a host, the server listens on all interfaces. Port 0 picks a free port.
+        """Without a host, the server listens on all interfaces. Port 0 picks a free port. If
+        there are too many clients, the connections of new ones are closed at once.
 
         With a certificate and its private key, which are PEM files, all connections are encrypted
         with TLS. Clients that don't use it can't connect.
@@ -42,7 +44,7 @@ class TcpServer(StreamServer):
         With client certificates, clients can log in with a certificate of their own. If the login
         is required, the others can't do anything.
         """
-        super().__init__(host, port, buffer_size=max_message_length)
+        super().__init__(host, port, buffer_size=max_message_length, max_connections=max_clients)
         if (certificate is None) != (key is None):
             raise ValueError("The certificate and its key belong together")
         if client_certificates is not None and certificate is None:

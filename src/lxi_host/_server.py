@@ -17,12 +17,21 @@ class StreamServer:
     """A TCP server. A subclass handles a connection in serve()."""
 
     def __init__(
-        self, host: str | Sequence[str] | None, port: int, *, buffer_size: int = 65536
+        self,
+        host: str | Sequence[str] | None,
+        port: int,
+        *,
+        buffer_size: int = 65536,
+        max_connections: int | None = None,
     ) -> None:
-        """Without a host, the server listens on all interfaces. Port 0 picks a free port."""
+        """Without a host, the server listens on all interfaces. Port 0 picks a free port.
+
+        If there are more than max_connections, the new ones are closed at once.
+        """
         self._host = host
         self._port = port
         self._buffer_size = buffer_size
+        self._max_connections = max_connections
         self._server: asyncio.Server | None = None
         self._listening_context: ssl.SSLContext | None = None
         """If a subclass sets this, all connections are encrypted from the start."""
@@ -89,6 +98,12 @@ class StreamServer:
 
     def _accept(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
         # Not a coroutine function, so that close() knows every connection from the start
+        if self._max_connections is not None and len(self._connections) >= self._max_connections:
+            _logger.warning(
+                "Refused a connection, because there are already %s", self._max_connections
+            )
+            writer.close()
+            return
         connection = asyncio.create_task(self._serve(reader, writer))
         self._connections.add(connection)
 
