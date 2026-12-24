@@ -356,6 +356,15 @@ async def sweep(context):
     await hardware.sweep()
 ```
 
+`TriggerModel` adds `INITiate`, `ABORt`, `*TRG` and the settings in `TRIGger` and `ARM`, such as
+`TRIGger:SOURce`, `:COUNt` and `:DELay`. It calls a function of the program for each trigger:
+
+```python
+model = TriggerModel(instrument, hardware.measure, sources=["EXTernal"])
+...
+model.notify("EXTernal")  # the hardware has seen a trigger
+```
+
 Binary data is a `Block` as a parameter, and `bytes` as an answer. Clients send it as `#15Hello`, where 5
 is the length and 1 the number of digits in it.
 

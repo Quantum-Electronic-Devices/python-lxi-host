@@ -90,6 +90,8 @@ class Session:
         if command.pattern == "*RST":
             self.status.reset()
             self.format.reset()
+            for reset in self.instrument.reset_functions:
+                await reset()
         if command.is_background:
             self.status.pending.start(self._run_in_background(command, context, values))
             return None

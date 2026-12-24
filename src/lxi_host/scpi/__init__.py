@@ -10,6 +10,7 @@ from .session import Session
 from .status import Operation, Questionable
 from .steps import Step
 from .tcp import TcpServer
+from .trigger import TriggerModel
 
 __all__ = [
     "ArbitraryText",
@@ -32,6 +33,7 @@ __all__ = [
     "Step",
     "TcpServer",
     "Text",
+    "TriggerModel",
     "Word",
     "add_format_commands",
 ]
