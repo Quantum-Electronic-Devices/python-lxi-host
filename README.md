@@ -1,3 +1,10 @@
+[![Tests](https://github.com/Quantum-Electronic-Devices/python-lxi-host/actions/workflows/tests.yml/badge.svg?branch=master)](https://github.com/Quantum-Electronic-Devices/python-lxi-host/actions/workflows/tests.yml)
+[![Coverage](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/Quantum-Electronic-Devices/python-lxi-host/python-coverage-comment-action-data/endpoint.json)](https://github.com/Quantum-Electronic-Devices/python-lxi-host/tree/python-coverage-comment-action-data)
+[![PyPI](https://img.shields.io/pypi/v/lxi-host)](https://pypi.org/project/lxi-host/)
+[![Python version](https://img.shields.io/python/required-version-toml?tomlFilePath=https://raw.githubusercontent.com/Quantum-Electronic-Devices/python-lxi-host/master/pyproject.toml)](pyproject.toml)
+[![License: GPL v3 or later](https://img.shields.io/badge/License-GPL%20v3%2B-blue.svg)](LICENSE)
+[![Code style: Ruff](https://img.shields.io/endpoint?url=https://raw.githubusercontent.com/astral-sh/ruff/main/assets/badge/v2.json)](https://github.com/astral-sh/ruff)
+
 # python-lxi-host
 
 The instrument side of LXI as a Python module that uses asyncio. A program that controls some
