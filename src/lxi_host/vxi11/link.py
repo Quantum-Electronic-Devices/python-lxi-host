@@ -174,6 +174,7 @@ class Link:
         self.enable_service_requests(None)
         if self._lock.is_held_by(self):
             self._lock.release(self)
+        self._session.close()
 
     async def _prepare(self, flags: int, io_timeout: int, lock_timeout: int) -> None:
         """Wait until the next message can run, and drop the answer to the last one."""

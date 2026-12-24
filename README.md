@@ -357,6 +357,16 @@ async def sweep(context):
 Binary data is a `Block` as a parameter, and `bytes` as an answer. Clients send it as `#15Hello`, where 5
 is the length and 1 the number of digits in it.
 
+After `instrument.add_lock_commands()`, a client can lock the instrument with `SYSTem:LOCK:REQuest?`.
+Then the other clients can only use queries, until the client sends `SYSTem:LOCK:RELease` or disconnects.
+Use `ignores_lock=True` for a command that must always work, such as one that switches the output off:
+
+```python
+@instrument.command("ABORt", ignores_lock=True)
+async def abort(context):
+    await hardware.switch_off()
+```
+
 The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
 the `SYSTem:ERRor` and `SYSTem:HELP` commands, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
 and `*TST?`. What they do depends on the instrument, so the program has to add them.

@@ -96,13 +96,20 @@ class TcpServer(StreamServer):
             if user is None and self._requires_login:
                 return
         session = Session(self._instrument, user)
+        try:
+            await self._run_messages(session, reader, writer)
+        except asyncio.IncompleteReadError:
+            # The client closed the connection. A last message without a newline may have been cut
+            # off, so it is not run.
+            pass
+        finally:
+            session.close()
+
+    async def _run_messages(
+        self, session: Session, reader: asyncio.StreamReader, writer: asyncio.StreamWriter
+    ) -> None:
         while True:
-            try:
-                message = await self._read_message(reader)
-            except asyncio.IncompleteReadError:
-                # The client closed the connection. A last message without a newline may have been
-                # cut off, so it is not run.
-                return
+            message = await self._read_message(reader)
             if message is None:
                 session.errors.push(ScpiError(-363))
                 continue

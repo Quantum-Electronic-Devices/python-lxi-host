@@ -242,3 +242,16 @@ def test_device_clear_keeps_locks_but_ends_a_release(instrument):
 
 def test_release_without_a_lock():
     assert InstrumentLock().release(object()) == ERROR
+
+
+def test_scpi_lock_ends_with_the_connection(instrument):
+    instrument.add_lock_commands()
+
+    async def test(first, second):
+        assert await first.query(b"SYST:LOCK:REQ?") == b"1\n"
+        assert await second.query(b"SYST:LOCK:REQ?") == b"0\n"
+        first.sync.writer.close()
+        while await second.query(b"SYST:LOCK:REQ?") == b"0\n":
+            pass
+
+    run_with_clients(2, instrument, test)

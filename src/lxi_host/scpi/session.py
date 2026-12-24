@@ -31,6 +31,11 @@ class Session:
         """The errors that the client has not read yet."""
         return self.status.errors
 
+    def close(self) -> None:
+        """Release what the client has locked. A server calls it at the end of the connection."""
+        if self.instrument.lock_owner is self.status:
+            self.instrument.lock_owner = None
+
     def device_clear(self) -> None:
         """Drop the message that is running (IEEE 488.2, chapter 5.8).
 
@@ -70,6 +75,8 @@ class Session:
 
     async def _run(self, unit: Unit) -> str | None:
         command, suffixes = self.instrument.find(unit.header)
+        if self.instrument.lock_owner not in (None, self.status) and not command.ignores_lock:
+            raise ScpiError(-203, "another client has locked the instrument")
         if command.is_query and unit.parameters and not command.parameters:
             return format_value(self.instrument.find_limits(unit.header, unit.parameters))
         context = Context(self.instrument, self.user, self.status, suffixes, self.format)

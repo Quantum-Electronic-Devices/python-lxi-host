@@ -10,6 +10,7 @@ from typing import Any, override
 from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat, Numbers
 from .help import add_help_commands
+from .lock import add_lock_commands
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
 from .status import Conditions, Status, add_status_commands
 from .steps import add_step_commands
@@ -76,11 +77,14 @@ class Command:
         parameters: tuple[Parameter, ...],
         handler: Handler,
         is_background: bool = False,
+        ignores_lock: bool = False,
     ) -> None:
         self.pattern = pattern
         self.handler = handler
         self.is_query = pattern.endswith("?")
         self.is_background = is_background
+        self.ignores_lock = ignores_lock or self.is_query
+        """Whether clients can use it while another client has locked the instrument."""
         if self.is_query and is_background:
             raise ValueError(f"{pattern}: a query can't run in the background")
         self._parameters = parameters
@@ -178,9 +182,18 @@ class Instrument:
         add_system_commands(self)
         add_status_commands(self)
         add_help_commands(self)
+        for command in self._commands:
+            # They only affect the client itself
+            command.ignores_lock = True
+        self.lock_owner: Status | None = None
+        """The status of the client that has locked the instrument. See add_lock_commands()."""
 
     def command(
-        self, pattern: str, *parameters: Parameter, background: bool = False
+        self,
+        pattern: str,
+        *parameters: Parameter,
+        background: bool = False,
+        ignores_lock: bool = False,
     ) -> Callable[[Handler], Handler]:
         """Call the decorated coroutine function when a client sends this command.
 
@@ -198,6 +211,9 @@ class Instrument:
         long, such as a sweep, use background=True. Then the client can do other things in the
         meantime, and wait for the end with *OPC, *OPC? or *WAI.
 
+        Queries, and commands with ignores_lock=True, also work while another client has locked the
+        instrument, see add_lock_commands().
+
         Commands of different clients run at the same time, so the function has to use a lock
         where the hardware needs one. It must not block: use asyncio.to_thread() for blocking code.
         """
@@ -205,7 +221,7 @@ class Instrument:
         def register(handler: Handler) -> Handler:
             if not inspect.iscoroutinefunction(handler):
                 raise TypeError(f"The function for {pattern} must be defined with async def")
-            command = Command(pattern, parameters, handler, background)
+            command = Command(pattern, parameters, handler, background, ignores_lock)
             for other in self._commands:
                 if shared := command.spellings & other.spellings:
                     raise ValueError(f"{pattern} and {other.pattern} share {min(shared)}")
@@ -221,6 +237,15 @@ class Instrument:
     def commands(self) -> list[Command]:
         """All commands that clients can use."""
         return self._commands.copy()
+
+    def add_lock_commands(self) -> None:
+        """Let clients lock the instrument with SYSTem:LOCK:REQuest? (SCPI-99, chapter 21.14).
+
+        Then other clients can only use queries, commands with ignores_lock=True and the commands
+        of the library. The lock ends with SYSTem:LOCK:RELease or with the connection. It is
+        independent of the locks of HiSLIP and VXI-11 and works between all servers.
+        """
+        add_lock_commands(self)
 
     def find(self, header: str) -> tuple[Command, tuple[int, ...]]:
         """Return the command for a complete header, and its numeric suffixes."""

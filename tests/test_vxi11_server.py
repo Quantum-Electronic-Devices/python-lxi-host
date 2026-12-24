@@ -569,3 +569,16 @@ def test_close_while_a_command_runs(instrument):
             assert await (await Client.connect(server)).lock() == 0
 
     asyncio.run(test())
+
+
+@run
+async def test_scpi_lock_ends_with_the_connection(instrument):
+    instrument.add_lock_commands()
+    async with running(instrument) as server:
+        first = await Client.connect(server)
+        second = await Client.connect(server)
+        assert await first.query(b"SYST:LOCK:REQ?") == b"1\n"
+        assert await second.query(b"SYST:LOCK:REQ?") == b"0\n"
+        await first.close()
+        while await second.query(b"SYST:LOCK:REQ?") == b"0\n":
+            pass
