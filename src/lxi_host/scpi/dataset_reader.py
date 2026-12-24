@@ -44,22 +44,27 @@ class DataSetParameter:
     there is a checksum, it has to fit.
     """
 
+    several: bool = False
+    """Whether a data set can have several curves. Then the value is a list, with one for each."""
     optional: bool = False
 
     @property
     def syntax(self) -> str:
         return "<dif_expression>"
 
-    def parse(self, text: str) -> ReceivedDataSet:
+    def parse(self, text: str) -> ReceivedDataSet | list[ReceivedDataSet]:
         if not text.startswith("("):
             raise ScpiError(-104, "a data set is needed")
         root = _Reader(text).read()
         if not root.children or root.children[0].name not in split_mnemonic("DIF"):
             raise ScpiError(-171, "a data set starts with DIF")
         try:
-            return _convert(root)
+            curves = [_convert(root, data) for data in root.find_all("DATA") if data.has("CURVe")]
+            if not curves or (len(curves) > 1 and not self.several):
+                raise ValueError(f"the data set has {len(curves)} curves")
         except (ValueError, OverflowError) as error:
             raise ScpiError(-224, str(error)) from None
+        return curves if self.several else curves[0]
 
 
 @dataclass
@@ -77,6 +82,9 @@ class _Node:
     def find(self, name: str) -> "_Node":
         """Return the first child with this name, or an empty one."""
         return next(self.find_all(name), _Node(name))
+
+    def has(self, name: str) -> bool:
+        return any(self.find_all(name))
 
     def read_word(self, name: str, default: str) -> str:
         return self._read(name, default).upper()
@@ -181,20 +189,23 @@ class _Column:
         return number * self.scale + self.offset
 
 
-def _convert(root: _Node) -> ReceivedDataSet:
-    curves = [(data, curve) for data in root.find_all("DATA") for curve in data.find_all("CURVe")]
-    if len(curves) != 1:
-        raise ValueError("a data set needs one CURVe")
-    data, curve = curves[0]
-    changes = {node.label: node for node in data.find("DELTa").find_all("DIMension")}
+def _convert(root: _Node, data: _Node) -> ReceivedDataSet:
+    """Return the curve of this DATA block."""
+    curves = list(data.find_all("CURVe"))
+    if len(curves) > 1:
+        raise ValueError("each DATA needs its own CURVe")
+    curve, delta, identity = curves[0], data.find("DELTa"), root.find("IDENtify")
+    changes = {node.label: node for node in delta.find_all("DIMension")}
     columns = [
         _read_dimension(node, changes.get(node.label, _Node("")), root.find("ENCode"))
         for node in root.find_all("DIMension")
     ]
     data_set = DataSet(
         tuple(column.dimension for column in columns),
-        name=root.find("IDENtify").read_text("NAME"),
-        time=_read_time(root.find("IDENtify")),
+        name=identity.read_text("NAME"),
+        # What comes first applies
+        time=_read_time(_Node("", children=[*delta.children, *identity.children])),
+        curve=curve.read_text("NAME"),
     )
     explicit = [column for column in columns if column.dimension.step is None]
     _check_sum(curve)

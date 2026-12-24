@@ -1,11 +1,13 @@
 import asyncio
 import struct
-from datetime import datetime
+from dataclasses import replace
+from datetime import datetime, timedelta
 
 import pytest
 
 from lxi_host.scpi import (
     DataSet,
+    DataSetParameter,
     Dimension,
     Identity,
     Instrument,
@@ -112,7 +114,7 @@ def test_sizes(bench, dimensions, count, sizes):
 )
 def test_wrong_number_of_values(dimensions, count):
     with pytest.raises(ValueError, match="fit|no size"):
-        DataSet(dimensions).format("", count, "ASC")
+        DataSet(dimensions).find_sizes(count)
 
 
 def test_wrong_dimensions():
@@ -130,6 +132,47 @@ def test_wrong_dimensions():
 def test_wrong_dimension(values):
     with pytest.raises(ValueError, match="label|need a step|can't be 0|ASCII"):
         Dimension(**{"label": "X", "unit": "V", **values})
+
+
+def ask_for_curves(bench, message, *curves):
+    @bench.instrument.command("CURVes?")
+    async def get_curves(context):
+        return context.format.encode_curves(curves)
+
+    return bench.ask(message)
+
+
+def test_curves(bench):
+    first = DataSet((TIME, VOLTAGE), curve="CH1")
+    curves = ([1, 2], first), ([3, 4], replace(first, curve="CH2"))
+    answer = ask_for_curves(bench, "CURV?;:FORM:DINT ON;:CURV?", *curves)
+    assert answer == (
+        "1,2,3,4;(DIF(VERS 1999.0)ENC(FORM ASC)"
+        'DIM=X(TYPE IMPL SCAL 0.1 OFFS 0.4 SIZE 2 UNIT "S")'
+        'DIM=Y(TYPE EXPL SIZE 2 UNIT "V")'
+        'DATA(CURV(NAME "CH1" VAL 1,2))DATA(CURV(NAME "CH2" VAL 3,4)))'
+    )
+
+
+def test_curves_with_differences(bench):
+    """The curves can have another start, size and time."""
+    time = datetime(2026, 1, 2)
+    sets = [
+        DataSet((Dimension("X", "S", start=start, step=0.5, size=size), VOLTAGE), "Run", when)
+        for start, size, when in [(1, 1, time), (2, 3, None), (1, 1, time + timedelta(hours=1))]
+    ]
+    curves = list(zip([[1], [2, 3, 4], [5]], sets, strict=True))
+    answer = ask_for_curves(bench, "FORM INT,8;:FORM:DINT ON;:CURV?", *curves)
+    result = DataSetParameter(several=True).parse(answer)
+    assert [(curve.numbers, curve.data_set) for curve in result] == curves
+
+
+def test_wrong_curves(bench):
+    bench.session.format.has_data_sets = True
+    with pytest.raises(ValueError, match="needs a curve"):
+        bench.session.format.encode_curves([])
+    with pytest.raises(ValueError, match="same dimensions"):
+        bench.session.format.encode_curves([([1], DataSet((VOLTAGE,))), ([1], DataSet((CURRENT,)))])
 
 
 def test_without_data_sets():

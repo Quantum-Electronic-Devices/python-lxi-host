@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 from typing import TYPE_CHECKING
 
-from .datasets import DataSet
+from .datasets import Curve, DataSet, format_curves
 from .errors import ScpiError
 from .parameters import LIMIT, Block, Boolean, Choice, Number, Word, format_value
 from .quantities import normalize_unit
@@ -64,10 +64,27 @@ class NumberFormat:
         The data set describes them for the clients that have sent FORMat:DINTerchange ON.
         """
         numbers = list(numbers)
-        answer = self._encode(numbers)
-        if data_set is None or not self.has_data_sets:
-            return answer
-        return data_set.format(format_value(answer), len(numbers), self._data_set_encoding)
+        if data_set is None:
+            return self._encode(numbers)
+        return self.encode_curves([(numbers, data_set)])
+
+    def encode_curves(self, curves: Iterable[tuple[Iterable[float], DataSet]]) -> str | bytes:
+        """Return the answer with several lists of numbers, each with its own data set.
+
+        The data sets must have the same name and dimensions. Only the start, the step and the
+        size, the time and the name of the curve can be different. Clients that have not sent
+        FORMat:DINTerchange ON get the numbers of all curves as one list.
+        """
+        lists = [(list(numbers), data_set) for numbers, data_set in curves]
+        if not self.has_data_sets:
+            return self._encode([number for numbers, _ in lists for number in numbers])
+        return format_curves(
+            [
+                Curve(data_set, format_value(self._encode(numbers)), len(numbers))
+                for numbers, data_set in lists
+            ],
+            self._data_set_encoding,
+        )
 
     @property
     def _data_set_encoding(self) -> str:

@@ -359,7 +359,8 @@ async def get_trace(context):
 ```
 
 A command with a `DataSetParameter()` accepts such a data set, and the function gets its `numbers` and its
-`data_set`.
+`data_set`. For several curves in one answer, such as the channels of an oscilloscope, use
+`context.format.encode_curves([(numbers, data_set), ...])`, and `DataSetParameter(several=True)` to read them.
 
 With `add_unit_commands()`, clients also choose the unit of the numbers without a suffix, with `UNIT:POWer DBM`
 or `UNIT:TEMPerature K`. Give it the units that apply until then:
