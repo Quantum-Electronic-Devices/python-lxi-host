@@ -19,6 +19,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from lxi_host.certificate_store import SECURITY_FUNCTION, CertificateStore
+from lxi_host.clock import NANOSECONDS
 from lxi_host.configuration import (
     HTTP,
     HTTPS,
@@ -42,7 +43,7 @@ from lxi_host.discovery import Announcement, Service, identity_entries
 from lxi_host.events import EventReceiver
 from lxi_host.hislip import HislipServer, ScramKeys
 from lxi_host.identification import ExtendedFunction, Identification, NetworkInterface
-from lxi_host.ptp import NANOSECONDS, ClockState, ClockStatus
+from lxi_host.ptp import ClockState, ClockStatus
 from lxi_host.scpi import Context, Identity, Instrument, TcpServer
 from lxi_host.timestamps import Timestamped, measure
 from lxi_host.vxi11 import Vxi11Server
@@ -159,7 +160,8 @@ async def read_clock() -> ClockStatus:
 
 
 def add_automatic_addresses(ipv6: IPv6Addresses, addresses: Sequence[str]) -> IPv6Addresses:
-    link_local, others = [], []
+    link_local: list[IPv6Address] = []
+    others: list[IPv6Address] = []
     for address in addresses:
         is_link_local = ipaddress.IPv6Address(address).is_link_local
         (link_local if is_link_local else others).append(IPv6Address(address))
@@ -217,7 +219,7 @@ class Settings:
         self._device_specific = configuration
 
 
-async def measure_with_time(context: Context) -> Timestamped:
+async def measure_with_time(context: Context) -> Timestamped[float]:
     return await measure(measure_voltage, clock)
 
 

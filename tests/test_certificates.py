@@ -1,7 +1,9 @@
 import asyncio
 import ssl
 import sys
+from collections.abc import Sequence
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from cryptography import x509
@@ -12,22 +14,26 @@ from lxi_host.certificates import ensure_certificate
 
 
 @pytest.fixture
-def files(tmp_path):
+def files(tmp_path: Path) -> tuple[Path, Path]:
     return tmp_path / "device.crt", tmp_path / "device.key"
 
 
-def create(files, **options):
-    names = {
-        "common_name": "Mäker Model 1 - 42",
-        "manufacturer": "Mäker",
-        "model": "Model 1",
-        "serial_number": "42",
-        **options,
-    }
-    return ensure_certificate(*files, **names)
+def create(
+    files: tuple[Path, Path],
+    common_name: str = "Mäker Model 1 - 42",
+    hostnames: Sequence[str] = (),
+) -> bool:
+    return ensure_certificate(
+        *files,
+        common_name=common_name,
+        manufacturer="Mäker",
+        model="Model 1",
+        serial_number="42",
+        hostnames=hostnames,
+    )
 
 
-def test_content(files):
+def test_content(files: tuple[Path, Path]) -> None:
     assert create(files, hostnames=["device.local"])
     certificate = x509.load_pem_x509_certificate(files[0].read_bytes())
     subject = "serialNumber=42,OU=Model 1,O=Mäker,CN=Mäker Model 1 - 42"
@@ -36,24 +42,24 @@ def test_content(files):
     assert certificate.issuer == certificate.subject
     certificate.verify_directly_issued_by(certificate)
     assert certificate.not_valid_after_utc == datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
-    names = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
-    assert names.get_values_for_type(x509.DNSName) == ["device.local"]
+    alternatives = certificate.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    assert alternatives.get_values_for_type(x509.DNSName) == ["device.local"]
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="Windows has no such permissions")
-def test_only_the_user_can_read_the_key(files):
+def test_only_the_user_can_read_the_key(files: tuple[Path, Path]) -> None:
     create(files)
     assert files[1].stat().st_mode & 0o777 == 0o600
 
 
-def test_existing_files_are_kept(files):
+def test_existing_files_are_kept(files: tuple[Path, Path]) -> None:
     assert create(files)
     before = [file.read_bytes() for file in files]
     assert not create(files, common_name="Other")
     assert [file.read_bytes() for file in files] == before
 
 
-def test_existing_key_is_used(files):
+def test_existing_key_is_used(files: tuple[Path, Path]) -> None:
     create(files)
     key = files[1].read_bytes()
     files[0].unlink()
@@ -62,22 +68,24 @@ def test_existing_key_is_used(files):
     ssl.create_default_context(ssl.Purpose.CLIENT_AUTH).load_cert_chain(*files)
 
 
-def test_key_of_another_kind(files):
+def test_key_of_another_kind(files: tuple[Path, Path]) -> None:
     key = rsa.generate_private_key(65537, 2048)
     files[1].write_bytes(key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     with pytest.raises(ValueError, match="not a key for elliptic curves"):
         create(files)
 
 
-def test_missing_key(files):
+def test_missing_key(files: tuple[Path, Path]) -> None:
     create(files)
     files[1].unlink()
     with pytest.raises(FileNotFoundError, match="is missing"):
         create(files)
 
 
-def test_failed_write_leaves_nothing_behind(files, monkeypatch):
-    def fail(source, destination):
+def test_failed_write_leaves_nothing_behind(
+    files: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def fail(source: str, destination: Path) -> None:
         raise OSError("The disk is full")
 
     monkeypatch.setattr("lxi_host.certificates.os.replace", fail)
@@ -86,14 +94,14 @@ def test_failed_write_leaves_nothing_behind(files, monkeypatch):
     assert list(files[0].parent.iterdir()) == []
 
 
-def test_client_that_trusts_the_certificate(files):
+def test_client_that_trusts_the_certificate(files: tuple[Path, Path]) -> None:
     create(files, hostnames=["device.local"])
 
-    async def run():
+    async def run() -> None:
         context = ssl.create_default_context(ssl.Purpose.CLIENT_AUTH)
         context.load_cert_chain(*files)
 
-        async def serve(reader, writer):
+        async def serve(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
             writer.write(b"hello")
             writer.close()
 

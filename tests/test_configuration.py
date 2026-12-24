@@ -1,3 +1,5 @@
+from copy import replace
+
 import pytest
 import xmlschema
 
@@ -93,25 +95,25 @@ ADDRESSES = DeviceSpecificConfiguration(
 
 
 @pytest.mark.parametrize("document", [COMPLETE, SMALL, ADDRESSES, DeviceSpecificConfiguration()])
-def test_documents(document):
+def test_documents(document: CommonConfiguration | DeviceSpecificConfiguration) -> None:
     xml = document.to_xml()
     SCHEMAS[type(document)].validate(xml.decode())
     assert type(document).from_xml(xml) == document
 
 
-def test_schema_location():
+def test_schema_location() -> None:
     assert (
         b'xsi:schemaLocation="http://lxistandard.org/schemas/LXICommonConfiguration/1.0 '
         b'/lxi/schemas/LXICommonConfiguration/1.0"'
     ) in SMALL.to_xml()
 
 
-def test_password_is_not_shown():
+def test_password_is_not_shown() -> None:
     credential = ClientCredential("alice", "secret", passwords=(Password("ClearText", "secret"),))
     assert "secret" not in repr(credential)
 
 
-def test_password_element():
+def test_password_element() -> None:
     """The LXI document has it, but the schema of the same version does not."""
     xml = common(
         '<Interface/><ClientAuthentication><ClientCredential user="alice">'
@@ -119,10 +121,11 @@ def test_password_element():
         "</ClientCredential></ClientAuthentication>"
     )
     authentication = CommonConfiguration.from_xml(xml.encode()).client_authentication
+    assert authentication is not None
     assert authentication.credentials[0].passwords == (Password("ClearText", "secret"),)
 
 
-def test_extensions_of_others():
+def test_extensions_of_others() -> None:
     """A client can send anything there, so it must not cause an error."""
     xml = interface(
         '<VXI11/><color xmlns="{a&#10;" unsecureEnabled="?"><b>text</b></color>'
@@ -136,12 +139,12 @@ def test_extensions_of_others():
 
 
 @pytest.mark.parametrize("name", ["Trigger", "{}Trigger", "{urn:maker}"])
-def test_extension_needs_a_namespace(name):
+def test_extension_needs_a_namespace(name: str) -> None:
     with pytest.raises(ValueError, match="needs a namespace"):
         Extension(name)
 
 
-def common(content="<Interface/>", attributes='HSMPresent="0"'):
+def common(content: str = "<Interface/>", attributes: str = 'HSMPresent="0"') -> str:
     namespace = CommonConfiguration.namespace()
     return (
         f'<LXICommonConfiguration xmlns="{namespace}" {attributes}>{content}'
@@ -149,7 +152,7 @@ def common(content="<Interface/>", attributes='HSMPresent="0"'):
     )
 
 
-def interface(content):
+def interface(content: str) -> str:
     return common(f"<Interface>{content}</Interface>")
 
 
@@ -166,7 +169,7 @@ def interface(content):
         interface("<!-- comment --><HTTP/><HTTPS> </HTTPS>"),
     ],
 )
-def test_valid(xml):
+def test_valid(xml: str) -> None:
     SCHEMAS[CommonConfiguration].validate(xml)
     CommonConfiguration.from_xml(xml.encode())
 
@@ -210,7 +213,7 @@ def test_valid(xml):
         ),
     ],
 )
-def test_not_valid(xml, message):
+def test_not_valid(xml: str, message: str) -> None:
     """The schema refuses these as well."""
     with pytest.raises(Exception):  # noqa: B017
         SCHEMAS[CommonConfiguration].validate(xml)
@@ -240,42 +243,50 @@ def test_not_valid(xml, message):
         ),
     ],
 )
-def test_refused(xml, message):
+def test_refused(xml: str, message: str) -> None:
     """The schema can't express these rules."""
     with pytest.raises(DocumentError, match=message):
         CommonConfiguration.from_xml(xml.encode())
 
 
+SECURE = Interface(other_unsecure_protocols_enabled=False)
+
+
 @pytest.mark.parametrize(
-    ("settings", "is_unsecure"),
+    ("interface", "is_unsecure"),
     [
-        ({}, False),
-        ({"other_unsecure_protocols_enabled": True}, True),
-        ({"other_unsecure_protocols_enabled": True, "enabled": False}, False),
-        ({"scpi_raw": (SCPIRaw(False), SCPIRaw(port=5026))}, True),
-        ({"scpi_raw": (SCPIRaw(False),), "scpi_tls": (SCPITLS(5026),)}, False),
-        ({"telnet": (Telnet(),)}, True),
-        ({"telnet": (Telnet(tls_required=True), Telnet(False, 5026))}, False),
-        ({"hislip": HiSLIP(must_start_encrypted=True)}, True),
-        ({"hislip": HiSLIP(must_start_encrypted=True, encryption_mandatory=True)}, False),
-        ({"hislip": HiSLIP(False), "vxi11": VXI11(False)}, False),
-        ({"vxi11": VXI11()}, True),
-        ({"network": Network(IPv4(), IPv6())}, False),
-        ({"network": Network(IPv4(), IPv6(privacy_mode_enabled=False))}, True),
-        ({"network": Network(IPv4(), IPv6(False, privacy_mode_enabled=False))}, False),
-        ({"http": (HTTP(services=(Service("Human-Interface", True),)),)}, False),
-        ({"http": (HTTP(services=(Service("API-Device", True),)),)}, True),
-        ({"http": (HTTP(services=(Service("API-Device", False),)),)}, False),
-        ({"http": (HTTP("redirectAll", services=(Service("API-Device", True),)),)}, False),
+        (SECURE, False),
+        (replace(SECURE, other_unsecure_protocols_enabled=True), True),
+        (replace(SECURE, other_unsecure_protocols_enabled=True, enabled=False), False),
+        (replace(SECURE, scpi_raw=(SCPIRaw(False), SCPIRaw(port=5026))), True),
+        (replace(SECURE, scpi_raw=(SCPIRaw(False),), scpi_tls=(SCPITLS(5026),)), False),
+        (replace(SECURE, telnet=(Telnet(),)), True),
+        (replace(SECURE, telnet=(Telnet(tls_required=True), Telnet(False, 5026))), False),
+        (replace(SECURE, hislip=HiSLIP(must_start_encrypted=True)), True),
+        (
+            replace(SECURE, hislip=HiSLIP(must_start_encrypted=True, encryption_mandatory=True)),
+            False,
+        ),
+        (replace(SECURE, hislip=HiSLIP(False), vxi11=VXI11(False)), False),
+        (replace(SECURE, vxi11=VXI11()), True),
+        (replace(SECURE, network=Network(IPv4(), IPv6())), False),
+        (replace(SECURE, network=Network(IPv4(), IPv6(privacy_mode_enabled=False))), True),
+        (replace(SECURE, network=Network(IPv4(), IPv6(False, privacy_mode_enabled=False))), False),
+        (replace(SECURE, http=(HTTP(services=(Service("Human-Interface", True),)),)), False),
+        (replace(SECURE, http=(HTTP(services=(Service("API-Device", True),)),)), True),
+        (replace(SECURE, http=(HTTP(services=(Service("API-Device", False),)),)), False),
+        (
+            replace(SECURE, http=(HTTP("redirectAll", services=(Service("API-Device", True),)),)),
+            False,
+        ),
     ],
 )
-def test_unsecure_settings(settings, is_unsecure):
-    interface = Interface(**{"other_unsecure_protocols_enabled": False, **settings})
+def test_unsecure_settings(interface: Interface, is_unsecure: bool) -> None:
     assert interface.has_unsecure_settings() is is_unsecure
 
 
 @pytest.mark.parametrize("user", ["a", "a" * 255, "alice@example.com", "domain\\alice"])
-def test_user_names(user):
+def test_user_names(user: str) -> None:
     users = ClientAuthentication(credentials=(ClientCredential(user),))
     configuration = CommonConfiguration(
         True, interfaces=(Interface(),), client_authentication=users

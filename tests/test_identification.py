@@ -28,7 +28,7 @@ INTERFACE = NetworkInterface(
 )
 
 
-def read(document):
+def read(document: Identification) -> tuple[ElementTree.Element, list[str]]:
     """Check the document against the LXI schema. Return the root and the names in it."""
     xml = document.to_xml("http://192.168.1.2/")
     SCHEMA.validate(xml.decode())
@@ -36,15 +36,17 @@ def read(document):
     return root, names(root)
 
 
-def names(element):
+def names(element: ElementTree.Element) -> list[str]:
     return [child.tag.removeprefix(f"{{{NAMESPACE}}}") for child in element]
 
 
-def find(root, path):
-    return root.find(path, {"": NAMESPACE})
+def find(root: ElementTree.Element, path: str) -> ElementTree.Element:
+    element = root.find(path, {"": NAMESPACE})
+    assert element is not None
+    return element
 
 
-def test_smallest_document():
+def test_smallest_document() -> None:
     root, children = read(Identification("Maker", "Model 1", "42", "1.0", [NetworkInterface()]))
     assert root.tag == f"{{{NAMESPACE}}}LXIDevice"
     assert root.get(f"{XSI}schemaLocation") == (
@@ -63,7 +65,7 @@ def test_smallest_document():
     assert find(root, "LXIVersion").text == "1.6"
 
 
-def test_elements_are_in_the_order_of_the_specification():
+def test_elements_are_in_the_order_of_the_specification() -> None:
     document = Identification(
         "Maker",
         "Model 1",
@@ -106,7 +108,7 @@ def test_elements_are_in_the_order_of_the_specification():
     assert find(function, "Port").text == "4881"
 
 
-def test_network_interface():
+def test_network_interface() -> None:
     root, _ = read(Identification("Maker", "Model 1", "42", "1.0", [INTERFACE]))
     interface = find(root, "Interface")
     assert interface.attrib == {
@@ -127,7 +129,7 @@ def test_network_interface():
     ]
 
 
-def test_subinstruments():
+def test_subinstruments() -> None:
     subinstruments = [
         Subinstrument(name="Main", hislip_subaddresses=["hislip0"]),
         Subinstrument("Second", "Maker", "Model 1", "43", "1.0", ["hislip1"], 4881, [5026]),
@@ -149,7 +151,7 @@ def test_subinstruments():
     assert find(second, "Socket").get("Port") == "5026"
 
 
-def test_missing_information():
+def test_missing_information() -> None:
     with pytest.raises(ValueError, match="network interface"):
         Identification("Maker", "Model 1", "42", "1.0", [])
     with pytest.raises(ValueError, match="identity"):
@@ -159,7 +161,7 @@ def test_missing_information():
 
 
 @pytest.mark.parametrize(("domain", "text"), [(None, "has to tell"), (-1, "0 to"), (256, "0 to")])
-def test_domain_that_is_not_valid(domain, text):
+def test_domain_that_is_not_valid(domain: int | None, text: str) -> None:
     functions = [ExtendedFunction("LXI Event Messaging", "1.0")]
     with pytest.raises(ValueError, match=text):
         Identification(
