@@ -29,7 +29,7 @@ from .status import (
 )
 from .steps import add_step_commands
 from .system import add_system_commands
-from .units import Units, add_unit_commands
+from .units import LocalUnit, Units, add_local_unit_command, add_unit_commands
 
 _MAX_IDENTITY_LENGTH = 72
 
@@ -215,6 +215,8 @@ class Instrument:
         """The status of the client that has locked the instrument. See add_lock_commands()."""
         self.default_units: dict[str, str] = {}
         """The units of the clients that have not chosen others. See add_unit_commands()."""
+        self.local_units: list[LocalUnit] = []
+        """See add_local_unit_command()."""
 
     def command(
         self,
@@ -343,6 +345,16 @@ class Instrument:
         queries, and those that use context.format, have to return context.units.convert(2.5, "W").
         """
         self.default_units.update(add_unit_commands(self, units))
+
+    def add_local_unit_command(self, path: str, unit: str) -> None:
+        """Let each client choose another unit for one part of the instrument.
+
+        With "SOURce:VOLTage" and "DBUV", the command is SOURce:VOLTage:UNIT. It applies to
+        SOURce:VOLTage and all commands below it, and comes before UNIT:VOLTage. The unit given here
+        applies until the client chooses. If the path has numeric suffixes, each of them has its
+        own unit.
+        """
+        self.local_units.append(add_local_unit_command(self, path, unit))
 
     def find_setting(self, header: str) -> tuple[Parameter, ...]:
         """Return the parameters of the command that sets what this query returns."""

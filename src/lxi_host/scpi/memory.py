@@ -56,7 +56,7 @@ def add_memory_commands(
             query, suffixes = instrument.find(f"{header}?")
             instrument.check_access(query, context.status)
             value = await query.handler(replace(context, suffixes=suffixes))
-            value = units.add_suffixes(value, instrument.find_setting(header))
+            value = units.find_part(header).add_suffixes(value, instrument.find_setting(header))
             settings.append(f"{header} {format_value(value)}")
         return ";".join(settings)
 
