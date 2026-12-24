@@ -6,6 +6,7 @@ from urllib.parse import urlencode
 
 import pytest
 from test_web import device, request
+from test_web_api import LOGIN, Settings
 
 from lxi_host.web import NetworkSettings, WebApp
 
@@ -70,6 +71,15 @@ def values(page):
         name: unescape(value)
         for name, value in re.findall(r'<input id="\w+" name="(\w+)" value="(.*?)"', page)
     }
+
+
+def test_users_of_the_api():
+    network = Network()
+    api_app = WebApp(device, network=network, settings=Settings())
+    assert request(api_app, "/network", headers=[LOGIN])[0] == 200
+    assert request(api_app, "/network", headers=[login()])[0] == 401
+    with pytest.raises(ValueError, match="already"):
+        WebApp(device, network=network, settings=Settings(), check_password=check_password)
 
 
 def test_page_shows_the_settings():

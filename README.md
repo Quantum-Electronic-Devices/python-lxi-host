@@ -117,7 +117,8 @@ app = WebApp(identify, settings=Settings())
 ```
 
 The settings are documents from `lxi_host.configuration`. Everyone can read them, without the users.
-Changes need HTTPS, and a password or key.
+Changes need HTTPS, and a password or key. The page for the network settings then has the same users,
+so leave out `check_password`.
 
 The LXI API can also give the device a certificate from a certificate authority:
 

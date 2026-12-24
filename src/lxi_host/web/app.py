@@ -62,7 +62,8 @@ class WebApp:
         LXI also requires a page for the network settings, protected with a password. The password
         check gets the user name and the password, and returns True if they are right.
 
-        The settings are for the LXI API, with which other programs read and change them.
+        The settings are for the LXI API, with which other programs read and change them. The page
+        for the network settings then has the same users, instead of a password check of its own.
         With the certificates, they can also give the device a new one.
 
         LXI requires its logo on the pages. The LXI Consortium licenses it to manufacturers, so it
@@ -70,6 +71,11 @@ class WebApp:
         """
         if get_indicator is not None and set_indicator is None:
             raise ValueError("Without a way to set the indicator, the page doesn't show it")
+        if settings is not None:
+            if check_password is not None:
+                raise ValueError("The settings already have a password check")
+            # LXI Security has no other password for this page
+            check_password = settings.check_password
         if network is not None and check_password is None:
             raise ValueError("The network settings need a password check")
         if certificates is not None and settings is None:
