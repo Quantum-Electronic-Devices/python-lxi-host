@@ -10,6 +10,7 @@ _logger = logging.getLogger(__name__)
 
 # A client that does not start the TLS handshake can't stay for long
 _HANDSHAKE_TIMEOUT = 5
+_PORT_ATTEMPTS = 20
 
 
 class StreamServer:
@@ -39,13 +40,34 @@ class StreamServer:
         """Start to listen. Raises an OSError if the port is in use."""
         if self._server is not None:
             raise RuntimeError("The server is already running")
-        self._server = await asyncio.start_server(
+        server = await self._bind(self._port)
+        for _ in range(_PORT_ATTEMPTS):
+            ports = {sock.getsockname()[1] for sock in server.sockets}
+            if len(ports) == 1:
+                break
+            # The system has picked a free port for each address, but clients only know one
+            server.close()
+            await server.wait_closed()
+            try:
+                server = await self._bind(ports.pop())
+            except OSError:
+                # Another program uses it on one of the addresses
+                server = await self._bind(0)
+        else:
+            server.close()
+            raise OSError("There is no port that is free on all addresses")
+        self._server = server
+        await server.start_serving()
+
+    async def _bind(self, port: int) -> asyncio.Server:
+        return await asyncio.start_server(
             self._accept,
             self._host,
-            self._port,
+            port,
             limit=self._buffer_size,
             ssl=self._listening_context,
             ssl_handshake_timeout=None if self._listening_context is None else _HANDSHAKE_TIMEOUT,
+            start_serving=False,
         )
 
     async def close(self) -> None:
