@@ -6,6 +6,7 @@ import sys
 
 import ifaddr
 import pytest
+from ports import find_port
 
 from lxi_host.clock import wait_until
 from lxi_host.event_log import EventLog
@@ -43,7 +44,7 @@ class Recorder:
 
 
 async def start(names=("LAN0",), **kwargs):
-    events = EventReceiver([LOCAL], 0, **kwargs)
+    events = EventReceiver([LOCAL], find_port(LOCAL), **kwargs)
     recorder = Recorder()
     for name in names:
         events.on(name, recorder)

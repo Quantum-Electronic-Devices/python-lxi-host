@@ -3,6 +3,7 @@ import functools
 import socket
 
 import pytest
+from ports import find_port
 
 from lxi_host.event_log import EventLog
 from lxi_host.events import DataField, EventReceiver, EventSender, sender
@@ -25,7 +26,7 @@ class Device:
     """Another device that gets the events, and what it got."""
 
     def __init__(self, own=None):
-        self.receiver = EventReceiver([LOCAL], 0, sender=own)
+        self.receiver = EventReceiver([LOCAL], find_port(LOCAL), sender=own)
         self.messages = []
         for name in ("LAN0", "LAN1", "Settling", "Something"):
             self.receiver.on(name, self._record)
