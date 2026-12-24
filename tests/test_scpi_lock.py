@@ -84,3 +84,17 @@ def test_lock_ends_with_the_connection(instrument):
             await server.close()
 
     asyncio.run(main())
+
+
+def test_macros_during_a_lock(instrument, voltages):
+    """Each client has its own macros, but they can't get around the lock."""
+
+    async def main():
+        first, second = Session(instrument), Session(instrument)
+        await first.execute("SYST:LOCK:REQ?")
+        await second.execute("*DMC 'SETV','VOLT 5';*EMC 1;SETV")
+        assert await second.execute("*EMC?;*GMC? 'SETV'") == "1;#16VOLT 5"
+        assert await second.execute("SYST:ERR:CODE:ALL?") == "-203"
+        assert voltages == []
+
+    asyncio.run(main())

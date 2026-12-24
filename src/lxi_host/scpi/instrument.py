@@ -11,6 +11,7 @@ from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat, Numbers
 from .help import add_help_commands
 from .lock import add_lock_commands
+from .macros import Macros, add_macro_commands
 from .memory import add_memory_commands
 from .parameters import ArbitraryText, Number, Parameter, split_mnemonic
 from .status import (
@@ -67,6 +68,8 @@ class Context:
 
     format: NumberFormat = field(default_factory=NumberFormat)
     """How the client wants to get lists of numbers. See add_format_commands()."""
+    macros: Macros = field(default_factory=Macros)
+    """The macros of this client."""
 
     @property
     def errors(self) -> ErrorQueue:
@@ -195,6 +198,7 @@ class Instrument:
         add_system_commands(self)
         add_status_commands(self)
         add_help_commands(self)
+        add_macro_commands(self)
         for command in self._commands:
             # They only affect the client itself
             command.ignores_lock = True

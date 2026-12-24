@@ -386,8 +386,9 @@ of them at once with `*LRN?`. Each setting needs a command and a query. They are
 instrument.add_memory_commands(["SOURce:VOLTage", "OUTPut"], count=10)
 ```
 
-The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
-the `SYSTem:ERRor` and `SYSTem:HELP` commands, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
+The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`, the commands for
+macros (`*DMC`, `*EMC` and others), the `SYSTem:ERRor` and `SYSTem:HELP` commands, `SYSTem:VERSion?` and
+the `STATus` commands itself. IEEE 488.2 also requires `*RST`
 and `*TST?`. What they do depends on the instrument, so the program has to add them.
 
 The program sets what clients see in `STATus:OPERation` and `STATus:QUEStionable`:
