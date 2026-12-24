@@ -58,7 +58,9 @@ class DeviceSettings(Protocol):
         """
         ...
 
-    async def read_device_specific(self) -> DeviceSpecificConfiguration: ...
+    async def read_device_specific(self) -> DeviceSpecificConfiguration:
+        """Return the addresses in use. Without a name, they are those of the first interface."""
+        ...
 
     async def apply_device_specific(self, configuration: DeviceSpecificConfiguration) -> None:
         """Use new addresses. They have the right format."""
@@ -106,7 +108,12 @@ class ConfigurationApi:
         await self._settings.apply_common(fit_to_device(wanted, current))
 
     async def _read_device_specific(self, *, is_public: bool) -> bytes:
-        return (await self._settings.read_device_specific()).to_xml()
+        configuration = await self._settings.read_device_specific()
+        if configuration.name is None:
+            # LXI requires the name here, unlike in the documents of the clients
+            common = await self._settings.read_common()
+            configuration = replace(configuration, name=common.interfaces[0].name)
+        return configuration.to_xml()
 
     async def _apply_device_specific(self, body: bytes) -> None:
         wanted = DeviceSpecificConfiguration.from_xml(body)
