@@ -25,7 +25,7 @@ _NON_DECIMAL = re.compile("#([HQB])([0-9A-F]+)")
 _BASES = {"H": 16, "Q": 8, "B": 2}
 _STRING = re.compile(r"\"(?:[^\"]|\"\")*\"|'(?:[^']|'')*'")
 _CHARACTER_DATA = re.compile(r"[A-Z]\w*", re.ASCII | re.IGNORECASE)
-_LIMIT = 9.9e37
+LIMIT = 9.9e37
 _MAX_DIGITS = 255
 _MAX_EXPONENT = 32000
 _MAX_SUFFIX_LENGTH = 12
@@ -107,11 +107,11 @@ class Number:
             return math.nan
         elif math.isinf(value := self._named_value(text)):
             return value
-        if abs(value) == _LIMIT and math.copysign(math.inf, value) in (self.minimum, self.maximum):
+        if abs(value) == LIMIT and math.copysign(math.inf, value) in (self.minimum, self.maximum):
             # SCPI writes infinity this way
             return math.copysign(math.inf, value)
         if (
-            abs(value) > _LIMIT
+            abs(value) > LIMIT
             or (self.minimum is not None and value < self.minimum)
             or (self.maximum is not None and value > self.maximum)
         ):

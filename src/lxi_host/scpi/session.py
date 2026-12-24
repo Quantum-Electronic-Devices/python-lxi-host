@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from .errors import ErrorQueue, ScpiError
+from .formats import NumberFormat
 from .instrument import Command, Context, Instrument
 from .parameters import ArbitraryText, format_value
 from .parser import Unit, parse
@@ -22,6 +23,7 @@ class Session:
         self.instrument = instrument
         self.user = user
         self.status = Status(instrument.operation, instrument.questionable)
+        self.format = NumberFormat()
         self._clears = 0
 
     @property
@@ -70,10 +72,11 @@ class Session:
         command, suffixes = self.instrument.find(unit.header)
         if command.is_query and unit.parameters and not command.parameters:
             return format_value(self.instrument.find_limits(unit.header, unit.parameters))
-        values = command.parse(unit.parameters)
-        context = Context(self.instrument, self.user, self.status, suffixes)
+        values = command.parse(unit.parameters, self.format)
+        context = Context(self.instrument, self.user, self.status, suffixes, self.format)
         if command.pattern == "*RST":
             self.status.pending.drop_request()
+            self.format.reset()
         if command.is_background:
             self.status.pending.start(self._run_in_background(command, context, values))
             return None
