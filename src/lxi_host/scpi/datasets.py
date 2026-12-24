@@ -82,7 +82,7 @@ class DataSet:
 
     def format(self, values: str, count: int, encoding: str) -> Expression:
         """Return the data set with these values, which are count numbers with this encoding."""
-        dimensions = zip(self.dimensions, self._find_sizes(count), strict=True)
+        dimensions = zip(self.dimensions, self.find_sizes(count), strict=True)
         return Expression(
             f"(DIF(VERS {SCPI_VERSION}){self._format_identity()}ENC(FORM {encoding})"
             + "".join(dimension.format(size) for dimension, size in dimensions)
@@ -99,7 +99,7 @@ class DataSet:
             parts.append(f"TIME {self.time.hour},{self.time.minute},{seconds}")
         return f"IDEN({' '.join(parts)})" if parts else ""
 
-    def _find_sizes(self, count: int) -> list[int]:
+    def find_sizes(self, count: int) -> list[int]:
         """Return the number of values of each dimension."""
         steps = [dimension for dimension in self.dimensions if dimension.step is not None]
         points, rest = divmod(count, len(self.dimensions) - len(steps))

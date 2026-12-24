@@ -1,6 +1,7 @@
 """SCPI commands: from the text of a program message to a call of a Python coroutine."""
 
 from .channels import ChannelList
+from .dataset_reader import DataSetParameter, ReceivedDataSet
 from .datasets import DataSet, Dimension
 from .errors import ErrorQueue, ScpiError
 from .expressions import NumericList
@@ -23,6 +24,7 @@ __all__ = [
     "Choice",
     "Context",
     "DataSet",
+    "DataSetParameter",
     "Dimension",
     "ErrorQueue",
     "Identity",
@@ -34,6 +36,7 @@ __all__ = [
     "NumericList",
     "Operation",
     "Questionable",
+    "ReceivedDataSet",
     "ScpiError",
     "Session",
     "Step",

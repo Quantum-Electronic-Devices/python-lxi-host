@@ -48,7 +48,7 @@ def split(text: str, separator: str) -> Iterator[str]:
         elif char == ")":
             depth -= 1
         elif char != separator:
-            position = block_end = _find_block_end(text, match.start())
+            position = block_end = find_block_end(text, match.start())
             if block_end > len(text):
                 raise ScpiError(-161, "the block is too short")
         elif depth <= 0:
@@ -65,7 +65,7 @@ def _strip(text: str, block_end: int) -> str:
     return text[:end].lstrip(WHITE_SPACE)
 
 
-def _find_block_end(text: str, start: int) -> int:
+def find_block_end(text: str, start: int) -> int:
     """Return where a block such as #15Hello ends. This can be after the end of the text."""
     digits = int(text[start + 1])
     if digits == 0:
@@ -90,7 +90,7 @@ def find_line(text: str, start: int = 0) -> tuple[int, int]:
             return match.start(), match.end()
         if match[0] == "#0":
             return len(text.removesuffix("\n")), len(text)
-        start = _find_block_end(text, match.start()) if match[0][0] == "#" else match.end()
+        start = find_block_end(text, match.start()) if match[0][0] == "#" else match.end()
     end = max(start, len(text))
     return end, end
 
