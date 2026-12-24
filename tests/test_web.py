@@ -28,7 +28,15 @@ def device(**options):
 
 
 def request(
-    app, path, method="GET", host=b"192.168.1.2", scheme="https", headers=(), messages=(), query=b""
+    app,
+    path,
+    method="GET",
+    host=b"192.168.1.2",
+    scheme="https",
+    headers=(),
+    messages=(),
+    query=b"",
+    port=None,
 ):
     """Send a request to the application. Return the status, the headers and the body."""
     sent = []
@@ -42,6 +50,7 @@ def request(
         "path": path,
         "scheme": scheme,
         "query_string": query,
+        "server": None if port is None else ("192.168.1.2", port),
         "headers": [*headers, *([] if host is None else [(b"host", host)])],
     }
     messages = iter(messages)

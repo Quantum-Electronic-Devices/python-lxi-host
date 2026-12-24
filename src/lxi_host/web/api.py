@@ -57,8 +57,9 @@ class DeviceSettings(Protocol):
         """Use new settings.
 
         Everything in the document is something that the device can do. What is missing has to be
-        turned off. Interfaces that are not in the document stay as they are, and so do the users if
-        there is no client_authentication.
+        turned off, and so does a port of the web server without services. The library turns off the
+        single services. Interfaces that are not in the document stay as they are, and so do the
+        users if there is no client_authentication.
         """
         ...
 
@@ -142,6 +143,23 @@ async def read_with_mode(settings: DeviceSettings) -> CommonConfiguration:
         for interface in configuration.interfaces
     ]
     return replace(configuration, interfaces=tuple(interfaces))
+
+
+def is_service_enabled(configuration: CommonConfiguration, scope: Scope, name: str) -> bool:
+    """Return whether clients can use a service of the web server on the port that they chose.
+
+    A service that is not in the settings can't be turned off.
+    """
+    server = scope.get("server")
+    services = [
+        service
+        for interface in configuration.interfaces
+        for element in (interface.https if scope["scheme"] == "https" else interface.http)
+        if server is not None and element.port == server[1]
+        for service in element.services
+        if service.name == name
+    ]
+    return not services or any(service.enabled for service in services)
 
 
 class _Read(Protocol):

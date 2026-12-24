@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
-from .api import ConfigurationApi, DeviceSettings, read_with_mode
+from .api import ConfigurationApi, DeviceSettings, is_service_enabled, read_with_mode
 from .authentication import refuse_unauthorized
 from .certificates import CertificateApi
 from .forms import Receive, Scope, get_header, is_from_own_page, read_form
@@ -135,6 +135,10 @@ class WebApp:
         await send({"type": "http.response.body", "body": body})
 
     async def _respond(self, scope: Scope, receive: Receive) -> Response:
+        if self._settings is not None and (service := self._get_service(scope["path"])):
+            configuration = await self._settings.read_common()
+            if not is_service_enabled(configuration, scope, service):
+                return problem(404, f"{service} is turned off")
         if scope["path"] == NETWORK_PATH and self._network is not None:
             return await self._configure_network(self._network, scope, receive)
         api_handler = self._api.get(scope["path"])
@@ -156,6 +160,15 @@ class WebApp:
         if form is None:
             return problem(400, "The form is not valid")
         return await action(form)
+
+    def _get_service(self, path: str) -> str | None:
+        """Return the name that LXI Security has for this part of the web server.
+
+        The identification doesn't belong to any, so it is always there.
+        """
+        if path in ("/", "/lxi", "/lxi/", NETWORK_PATH):
+            return "Human-Interface"
+        return "API-LXISecurity" if path in self._api or path.startswith("/lxi/api/") else None
 
     async def _configure_network(
         self, network: NetworkConfiguration, scope: Scope, receive: Receive
