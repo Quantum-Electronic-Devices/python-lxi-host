@@ -6,17 +6,22 @@ The LXI API Extended Function 1.1 defines it in chapter 23.10.
 import ipaddress
 from collections.abc import Awaitable, Callable, Sequence
 from copy import replace
-from typing import Any, NamedTuple, Protocol
+from typing import NamedTuple, Protocol
 
 from ..configuration import (
     HTTP,
+    SCPITLS,
+    VXI11,
     CommonConfiguration,
     DeviceSpecificConfiguration,
     DocumentError,
     Extension,
+    HiSLIP,
     Interface,
     IPv6,
     Network,
+    SCPIRaw,
+    Telnet,
     read_schema,
 )
 from .authentication import refuse_unauthorized
@@ -180,6 +185,11 @@ def is_service_enabled(configuration: CommonConfiguration, scope: Scope, name: s
     return not services or any(service.enabled for service in services)
 
 
+class _Switchable(Protocol):
+    @property
+    def enabled(self) -> bool: ...
+
+
 class _Read(Protocol):
     async def __call__(self, *, is_public: bool) -> bytes: ...
 
@@ -262,35 +272,48 @@ def fit_to_device(wanted: CommonConfiguration, current: CommonConfiguration) -> 
 
 
 def _fit_interface(wanted: Interface, current: Interface, strict: bool) -> Interface:
-    changes: dict[str, Any] = {
-        "lxi_conformant": current.lxi_conformant,
-        "unsecure_mode": current.unsecure_mode,
-    }
-    for name in ("http", "scpi_raw", "telnet", "scpi_tls"):
-        servers = getattr(wanted, name)
-        if servers and not getattr(current, name):
-            _check_missing(name, servers, strict)
-            changes[name] = ()
-        elif name != "http":
-            capability = max(
-                (server.capability or 0 for server in getattr(current, name)), default=0
-            )
-            changes[name] = tuple(
-                replace(server, capability=capability or None) for server in servers
-            )
-    for name in ("hislip", "vxi11"):
-        if getattr(wanted, name) is not None and getattr(current, name) is None:
-            _check_missing(name, [getattr(wanted, name)], strict)
-            changes[name] = None
-    changes["extensions"] = _fit_extensions(wanted, current)
+    if not current.http:
+        _check_missing("http", wanted.http, strict)
+    fitting = replace(
+        wanted,
+        lxi_conformant=current.lxi_conformant,
+        unsecure_mode=current.unsecure_mode,
+        http=wanted.http if current.http else (),
+        scpi_raw=_fit_servers("scpi_raw", wanted.scpi_raw, current.scpi_raw, strict),
+        telnet=_fit_servers("telnet", wanted.telnet, current.telnet, strict),
+        scpi_tls=_fit_servers("scpi_tls", wanted.scpi_tls, current.scpi_tls, strict),
+        hislip=_fit_server("hislip", wanted.hislip, current.hislip, strict),
+        vxi11=_fit_server("vxi11", wanted.vxi11, current.vxi11, strict),
+        extensions=_fit_extensions(wanted, current),
+    )
     network = wanted.network
-    if network is not None:
-        has_ipv6 = current.network is not None and current.network.ipv6 is not None
-        if network.ipv6 is not None and not has_ipv6:
-            _check_missing("ipv6", [network.ipv6], strict)
-            network = replace(network, ipv6=None)
-        changes["network"] = _complete_network(network, _has_dynamic_dns(current.network))
-    return replace(wanted, **changes)
+    if network is None:
+        return fitting
+    has_ipv6 = current.network is not None and current.network.ipv6 is not None
+    if network.ipv6 is not None and not has_ipv6:
+        _check_missing("ipv6", [network.ipv6], strict)
+        network = replace(network, ipv6=None)
+    network = _complete_network(network, _has_dynamic_dns(current.network))
+    return replace(fitting, network=network)
+
+
+def _fit_servers[Server: (SCPIRaw, Telnet, SCPITLS)](
+    name: str, wanted: Sequence[Server], current: Sequence[Server], strict: bool
+) -> tuple[Server, ...]:
+    if not current:
+        _check_missing(name, wanted, strict)
+        return ()
+    capability = max(server.capability or 0 for server in current)
+    return tuple(replace(server, capability=capability or None) for server in wanted)
+
+
+def _fit_server[Server: HiSLIP | VXI11](
+    name: str, wanted: Server | None, current: Server | None, strict: bool
+) -> Server | None:
+    if wanted is None or current is not None:
+        return wanted
+    _check_missing(name, [wanted], strict)
+    return None
 
 
 def _fit_extensions(wanted: Interface, current: Interface) -> tuple[Extension, ...]:
@@ -323,21 +346,26 @@ def _has_dynamic_dns(network: Network | None) -> bool:
 def _complete_network(network: Network, has_dynamic_dns: bool) -> Network:
     """Add the missing values. LXI takes them from the other version of IP if they are there."""
     ipv4, ipv6 = network.ipv4, network.ipv6
-    for_ipv4: dict[str, Any] = {}
-    for_ipv6: dict[str, Any] = {}
-    for name in ("mdns_enabled", "ping_enabled", "dynamic_dns_enabled"):
-        if name == "dynamic_dns_enabled" and not has_dynamic_dns:
-            for_ipv4[name] = for_ipv6[name] = None
-            continue
-        values = getattr(ipv4, name, None), getattr(ipv6, name, None)
-        for_ipv4[name] = _first(*values, True)
-        for_ipv6[name] = _first(*reversed(values), True)
+    versions = [version for version in (ipv4, ipv6) if version is not None]
+    mdns = [version.mdns_enabled for version in versions]
+    ping = [version.ping_enabled for version in versions]
+    dns = [version.dynamic_dns_enabled for version in versions]
     if ipv4 is not None:
-        for_ipv4["auto_ip_enabled"] = _first(ipv4.auto_ip_enabled, ipv4.dhcp_enabled)
-        for_ipv4["dhcp_enabled"] = _first(ipv4.dhcp_enabled, ipv4.auto_ip_enabled)
-        ipv4 = replace(ipv4, **for_ipv4)
+        ipv4 = replace(
+            ipv4,
+            mdns_enabled=_first(*mdns, True),
+            ping_enabled=_first(*ping, True),
+            dynamic_dns_enabled=_first(*dns, True) if has_dynamic_dns else None,
+            auto_ip_enabled=_first(ipv4.auto_ip_enabled, ipv4.dhcp_enabled),
+            dhcp_enabled=_first(ipv4.dhcp_enabled, ipv4.auto_ip_enabled),
+        )
     if ipv6 is not None:
-        ipv6 = replace(ipv6, **for_ipv6)
+        ipv6 = replace(
+            ipv6,
+            mdns_enabled=_first(*reversed(mdns), True),
+            ping_enabled=_first(*reversed(ping), True),
+            dynamic_dns_enabled=_first(*reversed(dns), True) if has_dynamic_dns else None,
+        )
     return replace(network, ipv4=ipv4, ipv6=ipv6)
 
 
@@ -346,7 +374,7 @@ def _first(*values: bool | None) -> bool | None:
     return next((value for value in values if value is not None), None)
 
 
-def _check_missing(name: str, elements: Sequence[Any], strict: bool) -> None:
+def _check_missing(name: str, elements: Sequence[HTTP | _Switchable], strict: bool) -> None:
     """Something that the device does not have only matters if it should be turned on."""
     is_wanted = any(
         element.operation != "disable" if isinstance(element, HTTP) else element.enabled

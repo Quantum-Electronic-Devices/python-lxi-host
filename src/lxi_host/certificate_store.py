@@ -12,7 +12,6 @@ from copy import replace
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
 
 from cryptography import x509
 from cryptography.hazmat.primitives import hashes
@@ -261,7 +260,7 @@ class CertificateStore:
     def _create_name(self, wanted: SubjectName | None) -> x509.Name:
         wanted = wanted or SubjectName()
         first = self._device.certificates()[0].subject
-        name: list[x509.NameAttribute[Any]] = []
+        name: list[x509.NameAttribute[str | bytes]] = []
         for oid, values in (
             (NameOID.COUNTRY_NAME, [wanted.country]),
             (NameOID.STATE_OR_PROVINCE_NAME, [wanted.state]),
@@ -295,8 +294,8 @@ class CertificateStore:
         return guid
 
     def _save(self, entry: _Entry) -> None:
-        content: dict[str, Any] = vars(entry)
-        write_private_file(self._directory / f"{entry.guid}.json", json.dumps(content).encode())
+        content = json.dumps(vars(entry)).encode()
+        write_private_file(self._directory / f"{entry.guid}.json", content)
         self._entries[entry.guid] = entry
 
     def _delete(self, guid: str) -> None:

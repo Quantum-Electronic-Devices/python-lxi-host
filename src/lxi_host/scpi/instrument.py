@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable, MutableMapping, Sequence
 from dataclasses import astuple, dataclass, field
 from datetime import UTC, datetime
 from itertools import product
-from typing import Any, override
+from typing import Concatenate, override
 
 from .clock import add_clock_commands
 from .errors import ErrorQueue, ScpiError
@@ -86,7 +86,8 @@ class Context:
         return self.status.errors
 
 
-type Handler = Callable[..., Awaitable[Any]]
+# The parameters of the command follow, and there is no exact type for "any parameters"
+type Handler = Callable[Concatenate[Context, ...], Awaitable[object]]  # type: ignore[explicit-any]
 
 
 class Command:
@@ -173,7 +174,7 @@ class Command:
             header += f"[{node}]" if bracket else node
         return header + "?" * self.is_query
 
-    def parse(self, texts: list[str], number_format: NumberFormat, units: Units) -> list[Any]:
+    def parse(self, texts: list[str], number_format: NumberFormat, units: Units) -> list[object]:
         """Return the values of the parameters. Optional ones that are missing are left out."""
         if len(texts) < self._required:
             raise ScpiError(-109)
@@ -239,14 +240,14 @@ class Instrument:
             raise ValueError("the impedance must be a positive number")
         self._impedance = impedance
 
-    def command(
+    def command[H: Handler](
         self,
         pattern: str,
         *parameters: Parameter,
         background: bool = False,
         ignores_lock: bool = False,
         protected: bool = False,
-    ) -> Callable[[Handler], Handler]:
+    ) -> Callable[[H], H]:
         """Call the decorated coroutine function when a client sends this command.
 
         In the pattern, upper case letters are the short form, brackets mark a part that can be
@@ -271,8 +272,10 @@ class Instrument:
         where the hardware needs one. It must not block: use asyncio.to_thread() for blocking code.
         """
 
-        def register(handler: Handler) -> Handler:
-            if not inspect.iscoroutinefunction(handler):
+        def register(handler: H) -> H:
+            # Without the variable, type checkers would forget the exact type of the function
+            is_coroutine_function = inspect.iscoroutinefunction(handler)
+            if not is_coroutine_function:
                 raise TypeError(f"The function for {pattern} must be defined with async def")
             command = Command(pattern, parameters, handler, background, ignores_lock, protected)
             for other in self._commands:

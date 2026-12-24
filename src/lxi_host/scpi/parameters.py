@@ -4,7 +4,7 @@ import math
 import re
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any, Protocol
+from typing import TYPE_CHECKING, Protocol
 
 from ..clock import format_time
 from ..timestamps import TimeSeries, Timestamped
@@ -66,7 +66,7 @@ class Parameter(Protocol):
     def syntax(self) -> str:
         """How the parameter is described to clients, such as <numeric_value> or ON|OFF."""
 
-    def parse(self, text: str) -> Any:
+    def parse(self, text: str) -> object:
         """Return the value, or raise a ScpiError if the text is not valid."""
 
 
@@ -378,7 +378,7 @@ def quote(text: str) -> str:
     return '"' + text.replace('"', '""') + '"'
 
 
-def format_value(value: Any) -> str:
+def format_value(value: object) -> str:
     """Format what a query returned. A str is sent as it is, so quote it first if necessary.
 
     Each character of the result stands for one byte.

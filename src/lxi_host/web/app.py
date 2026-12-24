@@ -1,11 +1,11 @@
 """Answers the web requests that LXI defines (LXI Device Specification 1.6.2, chapters 9 and 10)."""
 
 import re
-from collections.abc import Awaitable, Callable, MutableMapping
+from collections.abc import Awaitable, Callable
 from functools import partial
 from importlib import resources
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, NamedTuple, Protocol
+from typing import TYPE_CHECKING, NamedTuple, Protocol, cast
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
 from ..ptp import ClockStatus
@@ -18,7 +18,7 @@ from .api import (
 )
 from .authentication import refuse_unauthorized
 from .certificates import CertificateApi
-from .forms import Receive, Scope, get_header, is_from_own_page, read_form
+from .forms import Message, Receive, Scope, get_header, is_from_own_page, read_form
 from .network import NETWORK_PATH, NetworkConfiguration, network_form, parse_settings
 from .pages import page, read_logo, welcome_page
 from .problem import PROBLEM_SCHEMA_PATH
@@ -28,7 +28,7 @@ from .sync import SYNC_PATH, SyncConfiguration, parse_sync_settings, sync_form
 if TYPE_CHECKING:
     from ..certificate_store import CertificateStore
 
-type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
+type Send = Callable[[Message], Awaitable[None]]
 type ReadClock = Callable[[], Awaitable[ClockStatus]]
 
 # Older clients look for the schema here (LXI API Extended Function 1.1, chapter 23.10.7)
@@ -152,13 +152,14 @@ class WebApp:
         if set_indicator is not None:
             self._actions = {"/lxi": self._indicate, "/lxi/": self._indicate}
 
-    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+    async def __call__(self, scope: Message, receive: Receive, send: Send) -> None:
         if scope["type"] == "lifespan":
             await _run_lifespan(receive, send)
             return
         if scope["type"] != "http":
             raise ValueError(f"The protocol {scope['type']} is not supported")
-        response = await self._respond(scope, receive)
+        request = cast(Scope, scope)
+        response = await self._respond(request, receive)
         headers = {
             "Content-Type": response.content_type,
             "Content-Length": str(len(response.body)),
@@ -175,7 +176,7 @@ class WebApp:
                 ],
             }
         )
-        body = b"" if scope["method"] == "HEAD" else response.body
+        body = b"" if request["method"] == "HEAD" else response.body
         await send({"type": "http.response.body", "body": body})
 
     async def _respond(self, scope: Scope, receive: Receive) -> Response:

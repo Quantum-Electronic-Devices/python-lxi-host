@@ -4,7 +4,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, TypeIs
 
 from .formats import Numbers
 from .parameters import Choice, Number, Parameter, Word, format_value
@@ -102,7 +102,7 @@ class Units:
             return value
         return float(f"{convert(Decimal(str(value)), unit, target, self.impedance):.{_DIGITS}g}")
 
-    def parse(self, parameters: Sequence[Parameter], texts: list[str]) -> list[Any]:
+    def parse(self, parameters: Sequence[Parameter], texts: list[str]) -> list[object]:
         """Return the values of the parameters, in the units of the program."""
         return [
             parameter.parse(text, self.find(parameter.unit), self.impedance)
@@ -111,31 +111,30 @@ class Units:
             for parameter, text in zip(parameters, texts, strict=False)
         ]
 
-    def convert_answer(self, answer: Any, parameters: Sequence[Parameter]) -> Any:
+    def convert_answer(self, answer: object, parameters: Sequence[Parameter]) -> object:
         """Convert the numbers in the answer to the query of a setting with these parameters."""
         return self._change(answer, parameters, self.convert)
 
-    def add_suffixes(self, answer: Any, parameters: Sequence[Parameter]) -> Any:
+    def add_suffixes(self, answer: object, parameters: Sequence[Parameter]) -> object:
         """Write the unit after the numbers of an answer that are in the units of the program.
 
         Then the client can send them back, whatever units it has chosen.
         """
         return self._change(answer, parameters, self._add_suffix)
 
-    def _add_suffix(self, value: float | Decimal, unit: str) -> Any:
+    def _add_suffix(self, value: float | Decimal, unit: str) -> str | float | Decimal:
         quantity = find_quantity(normalize_unit(unit))
         can_change = quantity in self._defaults or quantity in self._overrides
         return f"{format_value(value)} {unit}" if can_change else value
 
     def _change(
         self,
-        answer: Any,
+        answer: object,
         parameters: Sequence[Parameter],
-        change: Callable[[float | Decimal, str], Any],
-    ) -> Any:
+        change: Callable[[float | Decimal, str], object],
+    ) -> object:
         """Return the answer with the result of the function for each number that has a unit."""
-        is_list = isinstance(answer, (list, tuple))
-        values = list(answer) if is_list else [answer]
+        values: list[object] = list(answer) if isinstance(answer, (list, tuple)) else [answer]
         if parameters and isinstance(numbers := parameters[-1], Numbers):
             missing = len(values) - len(parameters)
             parameters = [*parameters, *[numbers] * missing]
@@ -143,16 +142,18 @@ class Units:
         if not required <= len(values) <= len(parameters):
             return answer
         values = [
-            change(value, unit) if (unit := _find_unit(value, parameter)) else value
+            change(value, unit) if _is_number(value) and (unit := _find_unit(parameter)) else value
             for value, parameter in zip(values, parameters, strict=False)
         ]
-        return values if is_list else values[0]
+        return values if isinstance(answer, (list, tuple)) else values[0]
 
 
-def _find_unit(value: Any, parameter: Parameter) -> str:
-    """Return the unit of a value, or an empty text if it has none that can be converted."""
-    if not isinstance(value, (int, float, Decimal)) or isinstance(value, bool):
-        return ""
+def _is_number(value: object) -> TypeIs[float | Decimal]:
+    return isinstance(value, (int, float, Decimal)) and not isinstance(value, bool)
+
+
+def _find_unit(parameter: Parameter) -> str:
+    """Return the unit of its values, or an empty text if it has none that can be converted."""
     if isinstance(parameter, Numbers):
         return parameter.unit
     if isinstance(parameter, Number) and not parameter.is_difference:
