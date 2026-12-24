@@ -1,21 +1,24 @@
 """Ports for the tests that use TCP and UDP with the same number."""
 
+import random
 import socket
+
+_PORTS = range(20000, 60000)
 
 
 def find_port(address: str) -> int:
     """Return a port that is free for both.
 
-    If the system chooses a port for TCP, UDP can still be blocked there. This happens on Windows.
+    Windows blocks 200 ports in a row for UDP, and hands out the ports for TCP one after the other.
+    So don't let the system choose, because all attempts could end up in the blocked ones.
     """
-    for _ in range(100):
+    for port in random.sample(_PORTS, 100):
         with (
             socket.socket(socket.AF_INET, socket.SOCK_STREAM) as tcp,
             socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as udp,
         ):
-            tcp.bind((address, 0))
-            port: int = tcp.getsockname()[1]
             try:
+                tcp.bind((address, port))
                 udp.bind((address, port))
             except OSError:
                 continue
