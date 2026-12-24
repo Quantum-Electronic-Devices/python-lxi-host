@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
-from .api import ConfigurationApi, DeviceSettings
+from .api import ConfigurationApi, DeviceSettings, read_with_mode
 from .authentication import refuse_unauthorized
 from .certificates import CertificateApi
 from .forms import Receive, Scope, get_header, is_from_own_page, read_form
@@ -80,6 +80,7 @@ class WebApp:
         self._set_indicator = set_indicator
         self._get_indicator = get_indicator
         self._is_indicating = False
+        self._settings = settings
         self._api = {} if settings is None else ConfigurationApi(settings).handlers
         self._certificates = (
             None
@@ -197,8 +198,14 @@ class WebApp:
 
     async def _welcome(self, scope: Scope) -> Response:
         is_indicating = await self._read_indicator()
+        is_unsecure = False
+        if self._settings is not None:
+            configuration = await read_with_mode(self._settings)
+            is_unsecure = any(interface.unsecure_mode for interface in configuration.interfaces)
         network_path = None if self._network is None else NETWORK_PATH
-        return _page(welcome_page(self._identify(), self._logo, is_indicating, network_path))
+        return _page(
+            welcome_page(self._identify(), self._logo, is_indicating, network_path, is_unsecure)
+        )
 
     async def _identification(self, scope: Scope) -> Response:
         host = get_host(scope)

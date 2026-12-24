@@ -176,6 +176,11 @@ class HiSLIP(Element):
         "ClientAuthenticationMechanisms", HiSLIPMechanisms, default=None
     )
 
+    @override
+    def check(self) -> None:
+        if self.encryption_mandatory and not self.must_start_encrypted:
+            raise DocumentError("encryptionMandatory needs mustStartEncrypted")
+
 
 class VXI11(Element):
     enabled: bool = attribute("enabled", BOOLEAN, default=True)
@@ -214,6 +219,32 @@ class Interface(Element):
             [server.port for server in self.scpi_tls],
         ):
             _check_unique("port", ports)
+
+    def has_unsecure_settings(self) -> bool:
+        """Return True if LXI regards one of the settings as unsecure.
+
+        This is the case for everything with which clients can control or configure the device
+        without encryption. A device can have more settings that are not in this document.
+        """
+        if not self.enabled:
+            return False
+        services = [
+            service
+            for server in self.http
+            if server.operation == "enable"
+            for service in server.services
+            if service.enabled
+        ]
+        hislip = self.hislip
+        return (
+            self.other_unsecure_protocols_enabled
+            or any(server.enabled for server in self.scpi_raw)
+            or any(server.enabled and not server.tls_required for server in self.telnet)
+            or (hislip is not None and hislip.enabled and not hislip.encryption_mandatory)
+            or (self.vxi11 is not None and self.vxi11.enabled)
+            # The web pages send clients to HTTPS for everything that changes something
+            or any(service.name != "Human-Interface" for service in services)
+        )
 
 
 class CertificateThumbprint(Element):

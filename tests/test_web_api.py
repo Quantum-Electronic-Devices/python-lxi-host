@@ -286,3 +286,25 @@ def test_refused_addresses(configuration):
     status, answer, applied = put(DEVICE, configuration)
     assert (status, applied) == (400, [])
     assert "is not a valid address" in answer
+
+
+@pytest.mark.parametrize(
+    ("interface", "is_unsecure"),
+    [
+        (Interface(other_unsecure_protocols_enabled=False), False),
+        # The program knows about something else
+        (Interface(other_unsecure_protocols_enabled=False, unsecure_mode=True), True),
+        # The program can't hide it
+        (Interface(other_unsecure_protocols_enabled=True, unsecure_mode=False), True),
+    ],
+)
+def test_unsecure_mode(interface, is_unsecure):
+    settings = Settings(CommonConfiguration(True, interfaces=(interface,)))
+    _, _, body = get("/lxi/common-configuration", settings=settings)
+    [answer] = CommonConfiguration.from_xml(body).interfaces
+    assert answer.unsecure_mode is is_unsecure
+    assert (b"Unsecure mode" in get("/lxi", settings=settings)[2]) is is_unsecure
+
+
+def test_welcome_page_without_settings():
+    assert b"Unsecure mode" not in request(WebApp(device), "/lxi")[2]

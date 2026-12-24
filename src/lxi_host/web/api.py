@@ -46,6 +46,8 @@ class DeviceSettings(Protocol):
         """Return the settings that are in use, including those that are turned off.
 
         What is missing is something that the device can't do. The passwords are not needed.
+        unsecure_mode is only needed for settings that are not in the document. The library finds
+        out about the others.
         """
         ...
 
@@ -90,7 +92,7 @@ class ConfigurationApi:
         )
 
     async def _read_common(self, *, is_public: bool) -> bytes:
-        configuration = await self._settings.read_common()
+        configuration = await read_with_mode(self._settings)
         authentication = configuration.client_authentication
         if is_public:
             authentication = None
@@ -104,7 +106,7 @@ class ConfigurationApi:
 
     async def _apply_common(self, body: bytes) -> None:
         wanted = CommonConfiguration.from_xml(body)
-        current = await self._settings.read_common()
+        current = await read_with_mode(self._settings)
         await self._settings.apply_common(fit_to_device(wanted, current))
 
     async def _read_device_specific(self, *, is_public: bool) -> bytes:
@@ -122,6 +124,19 @@ class ConfigurationApi:
             # The others are only there to be read
             wanted = replace(wanted, ipv6=replace(wanted.ipv6, link_local=None, global_=()))
         await self._settings.apply_device_specific(wanted)
+
+
+async def read_with_mode(settings: DeviceSettings) -> CommonConfiguration:
+    """Return the settings, with the unsecure mode of each interface."""
+    configuration = await settings.read_common()
+    interfaces = [
+        replace(
+            interface,
+            unsecure_mode=bool(interface.unsecure_mode) or interface.has_unsecure_settings(),
+        )
+        for interface in configuration.interfaces
+    ]
+    return replace(configuration, interfaces=tuple(interfaces))
 
 
 class _Read(Protocol):
