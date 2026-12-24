@@ -118,7 +118,7 @@ jobs:
       contents: read
     env:
       # Built and published by the CI of the validator
-      VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:957c319cae951e05ab01eb2ec45653dd427a8fb5f57cbc9cd1df14b5523bb8ed
+      VALIDATOR: ghcr.io/quantum-electronic-devices/lxi-validator@sha256:babfa64da4afb36a61640312be072eac6579b681f79956e47c6c464c8c73ca38
 
     steps:
     - name: Check out the repository
