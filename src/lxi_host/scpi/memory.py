@@ -8,6 +8,7 @@ from .errors import ScpiError
 from .formats import NumberFormat
 from .parameters import ArbitraryText, Name, Number, format_value
 from .parser import parse
+from .units import Units
 
 if TYPE_CHECKING:
     from .instrument import Context, Instrument
@@ -48,12 +49,14 @@ def add_memory_commands(
     async def learn(context: "Context") -> str:
         """Return a message that restores the settings."""
         settings = []
-        # The next client that uses the message can have chosen another format
-        context = replace(context, format=NumberFormat())
+        # The next client that uses the message can have chosen another format and other units
+        units = context.units
+        context = replace(context, format=NumberFormat(), units=Units())
         for header in headers:
             query, suffixes = instrument.find(f"{header}?")
             instrument.check_access(query, context.status)
             value = await query.handler(replace(context, suffixes=suffixes))
+            value = units.add_suffixes(value, instrument.find_setting(header))
             settings.append(f"{header} {format_value(value)}")
         return ";".join(settings)
 
@@ -69,12 +72,12 @@ def add_memory_commands(
     async def recall(context: "Context", memory: int) -> None:
         if memory not in memories:
             raise ScpiError(-221, f"memory {memory} is empty")
-        context = replace(context, format=NumberFormat())
+        context = replace(context, format=NumberFormat(), units=Units())
         for unit in parse(memories[memory]):
             try:
                 command, suffixes = instrument.find(unit.header)
                 instrument.check_access(command, context.status)
-                values = command.parse(unit.parameters, context.format)
+                values = command.parse(unit.parameters, context.format, context.units)
                 await command.handler(replace(context, suffixes=suffixes), *values)
             except ScpiError as error:
                 # Like in a message, the other settings are still changed
