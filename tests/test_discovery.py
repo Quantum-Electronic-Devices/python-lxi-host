@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import ifaddr
 import pytest
-from zeroconf import InterfaceChoice, IPVersion, ServiceInfo
+from zeroconf import InterfaceChoice, IPVersion, ServiceInfo, Zeroconf
 from zeroconf.asyncio import AsyncServiceInfo, AsyncZeroconf
 
 from lxi_host.discovery import Announcement, Service, _LocalFilter, identity_entries
@@ -281,14 +281,37 @@ def test_ipv6_addresses():
     run(scenario())
 
 
+def test_direct_answers_do_not_have_to_arrive(monkeypatch):
+    def send_to_everyone(self, out, addr=None, *args, **kwargs):
+        if addr is None:
+            send(self, out, addr, *args, **kwargs)
+        else:
+            astray.append(addr)
+
+    # On a computer with several mDNS programs, a direct answer can end up at another one
+    astray = []
+    send = Zeroconf.async_send
+    monkeypatch.setattr(Zeroconf, "async_send", send_to_everyone)
+
+    async def scenario():
+        first = announcement("LXI test S", "lxi-test-s")
+        second = announcement("LXI test T", "lxi-test-s", 2)
+        try:
+            await first.start()
+            await second.start()
+            assert astray
+            assert (first.hostname, second.hostname) == ("lxi-test-s", "lxi-test-s-2")
+        finally:
+            await asyncio.gather(first.close(), second.close())
+
+    run(scenario())
+
+
 def test_lost_answer_does_not_free_the_hostname(monkeypatch):
     class LossyFilter(_LocalFilter):
-        has_lost = False
-
         def datagram_received(self, data, addr):
             is_answer = data[2] & 0x80
-            if is_answer and not self.has_lost:
-                self.has_lost = True
+            if is_answer and not lost:
                 lost.append(data)
             else:
                 super().datagram_received(data, addr)

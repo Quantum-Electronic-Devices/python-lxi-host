@@ -11,10 +11,10 @@ from dataclasses import dataclass, field
 from typing import Any, cast, override
 
 import ifaddr
-from zeroconf import (  # type: ignore[attr-defined]  # AddressResolver is missing in __all__
-    AddressResolver,
+from zeroconf import (  # type: ignore[attr-defined]  # some are missing in __all__
     DNSAddress,
-    DNSQuestionType,
+    DNSOutgoing,
+    DNSQuestion,
     DNSService,
     InterfaceChoice,
     IPVersion,
@@ -23,12 +23,20 @@ from zeroconf import (  # type: ignore[attr-defined]  # AddressResolver is missi
     ServiceInfo,
 )
 from zeroconf.asyncio import AsyncZeroconf
+from zeroconf.const import (
+    _CLASS_IN,
+    _DNS_HOST_TTL,
+    _FLAGS_QR_QUERY,
+    _TYPE_A,
+    _TYPE_AAAA,
+)
 
 _MAX_LABEL_BYTES = 63
 _MAX_ENTRY_BYTES = 255
-# RFC 6762, chapter 8.1, asks three times for a name, because a packet can get lost
-_LOOKUPS = 3
-_LOOKUP_TIMEOUT_MS = 250
+# RFC 6762, chapter 8.1, asks three times for a name, because a packet can get lost. Only the first
+# answer comes directly, because it can end up at another program on this computer.
+_PROBES = 3
+_PROBE_INTERVAL = 0.25
 _IPV4_SIZE = 4
 # How long a device that gives up its name needs to say so
 _GOODBYE_TIME = 0.5
@@ -238,17 +246,38 @@ class Announcement:
         """Find a free hostname, starting with the current number."""
         while True:
             self.hostname = _numbered(self._wanted_hostname, self._hostname_number)
-            resolver = AddressResolver(f"{self.hostname}.local.")
-            for _ in range(_LOOKUPS):
-                # An answer to everyone can take a second, because the last one was not long ago
-                if await resolver.async_request(
-                    zeroconf.zeroconf, _LOOKUP_TIMEOUT_MS, DNSQuestionType.QU
-                ):
-                    break
+            for number in range(_PROBES):
+                zeroconf.zeroconf.async_send(self._create_probe(number))
+                await asyncio.sleep(_PROBE_INTERVAL)
             # The operating system may already announce the hostname of this computer
-            if self._addresses.issuperset(resolver.addresses_by_version(IPVersion.All)):
+            if self._keeps_hostname(zeroconf) is None:
                 return
             self._hostname_number += 1
+
+    def _create_probe(self, number: int) -> DNSOutgoing:
+        """Ask who has the hostname.
+
+        The own addresses show that this is a probe. Other devices answer these immediately, but
+        other questions only once per second.
+        """
+        name = f"{self.hostname}.local."
+        probe = DNSOutgoing(_FLAGS_QR_QUERY)
+        # python-zeroconf doesn't answer a question for all types with addresses
+        kinds = [_TYPE_A, _TYPE_AAAA]
+        if number % 2:
+            # It also ignores a question to everyone if it is the same as the one before
+            kinds.reverse()
+        for kind in kinds:
+            question = DNSQuestion(name, kind, _CLASS_IN)
+            question.unicast = number == 0
+            probe.add_question(question)
+        for address in self._addresses:
+            kind = _TYPE_A if len(address) == _IPV4_SIZE else _TYPE_AAAA
+            # add_authorative_answer() takes only pointers
+            probe.authorities.append(
+                DNSAddress(name, kind, _CLASS_IN, _DNS_HOST_TTL, address)  # type: ignore[arg-type]
+            )
+        return probe
 
     async def _claim_service_name(self, zeroconf: AsyncZeroconf) -> None:
         """Announce the services under the first free name, like _claim_hostname()."""
