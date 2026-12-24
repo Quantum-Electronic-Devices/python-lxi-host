@@ -223,3 +223,26 @@ def test_start_errors(instrument):
                 await TcpServer(instrument, "127.0.0.1", server.port).start()
 
     asyncio.run(main())
+
+
+def test_too_many_clients(instrument):
+    async def main():
+        async with running(instrument, max_clients=2) as server:
+            first, second = await connect(server), await connect(server)
+            assert await ask(first, b"SYST:VERS?\n") == b"1999.0\n"
+            assert await ask(second, b"SYST:VERS?\n") == b"1999.0\n"
+            refused, _ = await connect(server)
+            assert await refused.read() == b""
+            # The others stay, and there is room again when one of them leaves
+            assert await ask(second, b"SYST:VERS?\n") == b"1999.0\n"
+            first[1].close()
+            while True:
+                third = await connect(server)
+                try:
+                    if answer := await ask(third, b"SYST:VERS?\n"):
+                        break
+                except ConnectionError:
+                    await asyncio.sleep(0.01)
+            assert answer == b"1999.0\n"
+
+    asyncio.run(main())

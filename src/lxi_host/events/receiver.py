@@ -196,14 +196,11 @@ class _TcpServer(StreamServer):
         port: int,
         receive: Callable[[EventMessage, str], None],
     ) -> None:
-        super().__init__(host, port)
+        super().__init__(host, port, max_connections=_MAX_CONNECTIONS)
         self._receive = receive
 
     @override
     async def serve(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
-        if len(self._connections) > _MAX_CONNECTIONS:
-            _logger.warning("Refused a connection, because there are too many")
-            return
         origin = f"{writer.get_extra_info('peername')[0]} (TCP)"
         try:
             while True:
