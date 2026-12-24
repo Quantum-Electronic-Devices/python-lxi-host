@@ -6,6 +6,7 @@ from typing import Any
 from .errors import ErrorQueue, ScpiError
 from .formats import NumberFormat
 from .instrument import Command, Context, Instrument
+from .macros import Macros
 from .parameters import ArbitraryText, Number, format_value
 from .parser import Unit, parse
 from .status import Status
@@ -24,6 +25,7 @@ class Session:
         self.user = user
         self.format = NumberFormat()
         self.status = Status(instrument.operation, instrument.questionable, instrument.registers)
+        self.macros = Macros()
         self._clears = 0
 
     @property
@@ -54,7 +56,7 @@ class Session:
         answers: list[str] = []
         clears = self._clears
         try:
-            for unit in parse(message):
+            for unit in self.macros.expand(parse(message)):
                 if self._clears != clears:
                     return None
                 try:
@@ -79,7 +81,9 @@ class Session:
             raise ScpiError(-203, "another client has locked the instrument")
         if command.is_query and unit.parameters and not command.parameters:
             return format_value(self.instrument.find_limits(unit.header, unit.parameters))
-        context = Context(self.instrument, self.user, self.status, suffixes, self.format)
+        context = Context(
+            self.instrument, self.user, self.status, suffixes, self.format, self.macros
+        )
         parameters = unit.parameters
         direction = parameters[0].upper() if len(parameters) == 1 else ""
         if command.step and direction in ("UP", "DOWN"):
@@ -90,6 +94,7 @@ class Session:
         if command.pattern == "*RST":
             self.status.reset()
             self.format.reset()
+            self.macros.is_enabled = False
             for reset in self.instrument.reset_functions:
                 await reset()
         if command.is_background:
