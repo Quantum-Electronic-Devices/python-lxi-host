@@ -221,3 +221,45 @@ def test_an_error_requests_service_at_once(requests):
     session, status_bytes = requests
     asyncio.run(session.execute("*SRE 4;WRONG"))
     assert status_bytes == [4 + 64]
+
+
+@pytest.mark.parametrize(
+    ("name", "answer"),
+    [
+        ("HEX", "#H20;#H7FFF;#H0"),
+        ("BIN", f"#B100000;#B{'1' * 15};#B0"),
+        ("OCT", "#Q40;#Q77777;#Q0"),
+    ],
+)
+def test_format_of_the_registers(ask, name, answer):
+    assert ask(f"FORM:SREG {name};SREG?;*ESE 32;*ESE?;:STAT:OPER:PTR?;COND?") == f"{name};{answer}"
+
+
+def test_reset_restores_the_format_of_the_registers(instrument, ask):
+    @instrument.command("*RST")
+    async def reset(context):
+        pass
+
+    ask("FORM:SREG HEX")
+    # Only for the client itself
+    assert asyncio.run(Session(instrument).execute("*ESR?")) == "128"
+    assert ask("*ESR?") == "#H0"
+    assert ask("*RST;*ESR?;:FORM:SREG?") == "0;ASC"
+
+
+def test_errors_in_the_condition_registers(ask):
+    ask("STAT:QUES:ENAB 512;MAP 9,678;MAP 10,-113;:STAT:OPER:MAP 8,678")
+    ask("FAIL 678")
+    assert ask("*STB?;:STAT:QUES?;:STAT:OPER?;:STAT:QUES:COND?") == "12;512;256;0"
+    ask("WRONG")
+    assert ask("STAT:QUES?") == "1024"
+    # The last one counts
+    ask("STAT:QUES:MAP 11,678;:FAIL 678")
+    assert ask("STAT:QUES?") == "2048"
+    ask("STAT:QUES:PTR 0;:FAIL 678")
+    assert ask("STAT:QUES?") == "0"
+
+
+def test_only_existing_bits_and_errors_can_be_mapped(ask):
+    ask("*CLS;:STAT:QUES:MAP 15,1;MAP 1,32768")
+    assert ask("SYST:ERR:CODE:ALL?") == "-222,-222"

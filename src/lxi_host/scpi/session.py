@@ -81,7 +81,7 @@ class Session:
             parameters = [format_value(command.step.move(value, direction == "UP"))]
         values = command.parse(parameters, self.format)
         if command.pattern == "*RST":
-            self.status.pending.drop_request()
+            self.status.reset()
             self.format.reset()
         if command.is_background:
             self.status.pending.start(self._run_in_background(command, context, values))
