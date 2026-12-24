@@ -294,6 +294,21 @@ async def measure_temperature(context, channels):
     return [await hardware.measure_temperature(channel) for channel in channels]
 ```
 
+With `add_path_commands()`, clients can give names to such lists, for example with
+`ROUTe:PATH:DEFine INPUTS,(@1:4)`, and then write `(@INPUTS,7)`:
+
+```python
+switches = ChannelList(range(1, 9))
+switches.add_path_commands(instrument)
+
+
+@instrument.command("ROUTe:CLOSe", switches)
+async def close_switches(context, channels):
+    await hardware.close_switches(channels)
+```
+
+All clients share the names, and every client can change them. They are lost when the program ends.
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 
