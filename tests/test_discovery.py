@@ -148,8 +148,9 @@ def test_error_while_announcing(monkeypatch):
     run(scenario())
 
 
+@pytest.mark.parametrize("delay", [0, 0.3])
 @pytest.mark.parametrize("hostnames", [("lxi-test-h",) * 2, ("lxi-test-h", "lxi-test-i")])
-def test_devices_that_start_at_the_same_moment(hostnames, monkeypatch):
+def test_devices_that_start_at_the_same_moment(hostnames, delay, monkeypatch):
     async def find_nothing(*args):
         pass
 
@@ -159,8 +160,13 @@ def test_devices_that_start_at_the_same_moment(hostnames, monkeypatch):
     async def scenario():
         first = announcement("LXI test H", hostnames[0])
         second = announcement("LXI test H", hostnames[1], 2)
+
+        async def start_later():
+            await asyncio.sleep(delay)
+            await first.start()
+
         try:
-            await asyncio.gather(first.start(), second.start())
+            await asyncio.gather(start_later(), second.start())
             # Usually the comparison decides, but one can also be faster to take the hostname
             assert {first.service_name, second.service_name} == {"LXI test H", "LXI test H (2)"}
             expected = {"lxi-test-h", "lxi-test-h-2" if len(set(hostnames)) == 1 else "lxi-test-i"}
