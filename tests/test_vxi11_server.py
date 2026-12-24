@@ -19,8 +19,9 @@ ENABLE_SRQ, DOCMD, DESTROY_LINK, CREATE_INTR, DESTROY_INTR = 20, 22, 23, 25, 26
 WAIT_LOCK, END, TERMCHAR = 1, 8, 128
 REASON_SIZE, REASON_CHARACTER, REASON_END = 1, 2, 4
 
-NO_DEVICE, INVALID_LINK, NOT_SUPPORTED, NO_RESOURCES, LOCKED, NOT_LOCKED = 3, 4, 8, 9, 11, 12
-IO_TIMEOUT, ABORTED = 15, 23
+NO_DEVICE, INVALID_LINK, INVALID_PARAMETER, NO_CHANNEL = 3, 4, 5, 6
+NOT_SUPPORTED, NO_RESOURCES, LOCKED, NOT_LOCKED = 8, 9, 11, 12
+IO_TIMEOUT, ABORTED, CHANNEL_EXISTS = 15, 23, 29
 
 PATIENT = 8000
 """Milliseconds. Nothing should ever need that long."""
@@ -220,8 +221,7 @@ async def test_other_programs_and_procedures(instrument):
         await client.call(0)
         await client.call(99, status=3)
         await client.call(WRITE, status=4)
-        for procedure in (ENABLE_SRQ, DOCMD, CREATE_INTR, DESTROY_INTR):
-            assert (await client.call(procedure)).signed() == NOT_SUPPORTED
+        assert (await client.call(DOCMD)).signed() == NOT_SUPPORTED
         client.program = ABORT
         await client.call(1, status=1)
         channel = await Channel.open(server.abort_port, ABORT)
@@ -441,6 +441,108 @@ async def test_malformed_call(instrument):
         client = await Client.connect(server)
         client.writer.write(pack_record(b"nonsense"))
         assert await client.reader.read() == b""
+
+
+@asynccontextmanager
+async def interrupt_server(received):
+    """The part of a client that gets the service requests."""
+
+    async def serve(reader, writer):
+        while (call := await read_record(reader, 1000)) is not None:
+            received.put_nowait(call)
+        received.put_nowait(None)
+        writer.close()
+
+    server = await asyncio.start_server(serve, "127.0.0.1", 0)
+    try:
+        yield server.sockets[0].getsockname()[1]
+    finally:
+        server.close()
+
+
+def channel_arguments(port, family=0):
+    # The address is wrong on purpose
+    return pack_unsigned(0x01020304, port, 0x0607B1, 1, family)
+
+
+def srq_call(number, handle):
+    header = pack_unsigned(number, 0, 2, 0x0607B1, 1, 30, 0, 0, 0, 0)
+    return header + pack_opaque(handle)
+
+
+@run
+async def test_service_requests(instrument):
+    received = asyncio.Queue()
+
+    async def enable(client, active, handle=b"abc"):
+        arguments = pack_unsigned(client.link, active) + pack_opaque(handle)
+        return (await client.call(ENABLE_SRQ, arguments)).signed()
+
+    async with running(instrument) as server, interrupt_server(received) as port:
+        client = await Client.connect(server)
+        assert await enable(client, True, bytes(41)) == INVALID_PARAMETER
+        assert await enable(client, True) == 0
+        # There is no channel yet
+        assert await client.query(b"*SRE 16;*IDN?") == IDENTITY
+
+        arguments = channel_arguments(port)
+        assert (await client.call(CREATE_INTR, arguments)).signed() == 0
+        assert (await client.call(CREATE_INTR, arguments)).signed() == CHANNEL_EXISTS
+        await client.write(b"*IDN?")
+        assert await received.get() == srq_call(1, b"abc")
+        assert await client.read_stb() == 64 + 16
+        await client.read()
+        await client.query(b"*IDN?")
+        assert await received.get() == srq_call(2, b"abc")
+
+        assert await enable(client, False) == 0
+        await client.query(b"*IDN?")
+        assert (await client.call(DESTROY_INTR)).signed() == 0
+        assert await received.get() is None
+        assert (await client.call(DESTROY_INTR)).signed() == NO_CHANNEL
+
+
+@run
+async def test_service_request_channel_ends_with_the_connection(instrument):
+    received = asyncio.Queue()
+    async with running(instrument) as server, interrupt_server(received) as port:
+        client = await Client.connect(server)
+        assert (await client.call(CREATE_INTR, channel_arguments(port))).signed() == 0
+        await client.close()
+        assert await received.get() is None
+
+
+@run
+async def test_service_request_channel_fails(instrument):
+    async with running(instrument) as server:
+        client = await Client.connect(server)
+        with socket.socket() as sock:
+            # Nobody listens here
+            sock.bind(("127.0.0.1", 0))
+            arguments = channel_arguments(sock.getsockname()[1])
+            assert (await client.call(CREATE_INTR, arguments)).signed() == NO_CHANNEL
+        arguments = channel_arguments(1 << 20)
+        assert (await client.call(CREATE_INTR, arguments)).signed() == NO_CHANNEL
+        udp = channel_arguments(1234, family=1)
+        assert (await client.call(CREATE_INTR, udp)).signed() == NOT_SUPPORTED
+
+
+@run
+async def test_service_request_channel_closed_by_the_client(instrument):
+    writers = asyncio.Queue()
+    listener = await asyncio.start_server(lambda _, writer: writers.put_nowait(writer), "127.0.0.1")
+    async with listener, running(instrument) as server:
+        client = await Client.connect(server)
+        arguments = channel_arguments(listener.sockets[0].getsockname()[1])
+        assert (await client.call(CREATE_INTR, arguments)).signed() == 0
+        (await writers.get()).transport.abort()
+        enable = pack_unsigned(client.link, 1) + pack_opaque(b"")
+        assert (await client.call(ENABLE_SRQ, enable)).signed() == 0
+        await client.write(b"*SRE 16")
+        # At the latest the second request notices that the client does not listen any more
+        for _ in range(5):
+            assert await client.query(b"*IDN?") == IDENTITY
+            await asyncio.sleep(0.02)
 
 
 def test_close_while_a_command_runs(instrument):

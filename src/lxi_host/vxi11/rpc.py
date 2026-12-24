@@ -118,6 +118,12 @@ class Call(NamedTuple):
         return header + result
 
 
+def pack_call(call_id: int, program: int, version: int, procedure: int) -> bytes:
+    """Return a call without its arguments, for the case that the server calls the client."""
+    header = pack_unsigned(call_id, _CALL, _RPC_VERSION, program, version, procedure)
+    return header + pack_unsigned(_NO_AUTHENTICATION, 0) * 2
+
+
 async def read_record(reader: asyncio.StreamReader, max_length: int) -> bytes | None:
     """Return the next message of a TCP connection, or None at its end."""
     record = b""
