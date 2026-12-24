@@ -298,6 +298,7 @@ def add_status_commands(instrument: "Instrument") -> None:
 
     @instrument.command("STATus:PRESet")
     async def preset(context: "Context") -> None:
+        context.status.errors.preset()
         context.status.operation.preset()
         context.status.questionable.preset()
 
@@ -334,7 +335,8 @@ def add_status_commands(instrument: "Instrument") -> None:
 
     @instrument.command("*OPC")
     async def note_completion(context: "Context") -> None:
-        context.status.events |= Event.OPERATION_COMPLETE
+        # The queue passes it on to the event register
+        context.errors.push(ScpiError(-800))
 
     @instrument.command("*OPC?")
     async def is_complete(context: "Context") -> int:

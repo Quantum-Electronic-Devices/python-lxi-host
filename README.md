@@ -314,7 +314,7 @@ Each client has its own `Session`, and with it its own error queue and status re
 different clients run at the same time.
 
 The library answers `*IDN?`, `*CLS`, `*ESE`, `*ESR?`, `*SRE`, `*STB?`, `*OPC`, `*WAI`,
-`SYSTem:ERRor?`, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
+the `SYSTem:ERRor` commands, `SYSTem:VERSion?` and the `STATus` commands itself. IEEE 488.2 also requires `*RST`
 and `*TST?`. What they do depends on the instrument, so the program has to add them.
 
 The program sets what clients see in `STATus:OPERation` and `STATus:QUEStionable`:

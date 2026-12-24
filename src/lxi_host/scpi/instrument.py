@@ -10,8 +10,8 @@ from typing import Any, override
 from .errors import ErrorQueue, ScpiError
 from .parameters import ArbitraryText, Parameter, split_mnemonic
 from .status import Conditions, Status, add_status_commands
+from .system import add_system_commands
 
-SCPI_VERSION = "1999.0"
 _MAX_IDENTITY_LENGTH = 72
 
 _COMMON_PATTERN = re.compile(r"\*[A-Z]+\??")
@@ -120,8 +120,7 @@ class Instrument:
         """What can't be relied on, for STATus:QUEStionable. See the class Questionable."""
         self._commands: list[Command] = []
         self.command("*IDN?")(_identify)
-        self.command("SYSTem:ERRor[:NEXT]?")(_next_error)
-        self.command("SYSTem:VERSion?")(_version)
+        add_system_commands(self)
         add_status_commands(self)
 
     def command(self, pattern: str, *parameters: Parameter) -> Callable[[Handler], Handler]:
@@ -161,11 +160,3 @@ class Instrument:
 
 async def _identify(context: Context) -> ArbitraryText:
     return ArbitraryText(context.instrument.identity)
-
-
-async def _next_error(context: Context) -> str:
-    return context.errors.pop()
-
-
-async def _version(context: Context) -> str:
-    return SCPI_VERSION
