@@ -21,7 +21,7 @@ from cryptography.hazmat.primitives.serialization import (
 from cryptography.x509.oid import NameOID
 
 # IEEE 802.1AR wants this date for a certificate that never expires
-_NEVER = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
+NEVER = datetime(9999, 12, 31, 23, 59, 59, tzinfo=UTC)
 
 
 def ensure_certificate(
@@ -64,7 +64,7 @@ def ensure_certificate(
         .serial_number(x509.random_serial_number())
         # The clock of a new device can be wrong
         .not_valid_before(datetime(2020, 1, 1, tzinfo=UTC))
-        .not_valid_after(_NEVER)
+        .not_valid_after(NEVER)
         .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .add_extension(x509.SubjectKeyIdentifier.from_public_key(public_key), critical=False)
     )
@@ -72,13 +72,13 @@ def ensure_certificate(
         names = [x509.DNSName(hostname) for hostname in hostnames]
         builder = builder.add_extension(x509.SubjectAlternativeName(names), critical=False)
     signed = builder.sign(private_key, hashes.SHA256())
-    _write(certificate, signed.public_bytes(Encoding.PEM))
+    write_private_file(certificate, signed.public_bytes(Encoding.PEM))
     return True
 
 
 def _create_key(path: Path) -> ec.EllipticCurvePrivateKey:
     key = ec.generate_private_key(ec.SECP256R1())
-    _write(path, key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
+    write_private_file(path, key.private_bytes(Encoding.PEM, PrivateFormat.PKCS8, NoEncryption()))
     return key
 
 
@@ -89,7 +89,7 @@ def _load_key(path: Path) -> ec.EllipticCurvePrivateKey:
     return key
 
 
-def _write(path: Path, data: bytes) -> None:
+def write_private_file(path: Path, data: bytes) -> None:
     """Write a file that is complete or not there at all. Only the current user can read it."""
     descriptor, temporary = tempfile.mkstemp(dir=path.parent)
     try:

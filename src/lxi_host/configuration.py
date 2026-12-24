@@ -4,12 +4,12 @@ The LXI API Extended Function 1.1 defines them in the chapters 23.12 and 23.13. 
 that is missing means that the device can't do this, or that a client wants to turn it off.
 """
 
-from base64 import b64decode, b64encode
 from collections.abc import Hashable, Sequence
 from importlib import resources
 from typing import override
 
 from ._xml import (
+    BASE64,
     BOOLEAN,
     INTEGER,
     PORT,
@@ -60,10 +60,6 @@ def _parse_operation(text: str) -> str:
 
 
 _OPERATION: Kind[str] = Kind(_parse_operation, str)
-_BASE64 = Kind(
-    lambda text: b64decode("".join(text.split()), validate=True),
-    lambda data: b64encode(data).decode("ascii"),
-)
 
 
 class IPv4(Element):
@@ -221,7 +217,7 @@ class Interface(Element):
 
 
 class CertificateThumbprint(Element):
-    thumbprint: bytes = attribute("thumbPrint", _BASE64)
+    thumbprint: bytes = attribute("thumbPrint", BASE64)
     hash: str = attribute("hash", STRING, default="SHA-256")
 
 

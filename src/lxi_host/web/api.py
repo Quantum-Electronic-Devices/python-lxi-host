@@ -17,11 +17,13 @@ from ..configuration import (
     read_schema,
 )
 from .authentication import refuse_unauthorized
-from .forms import Receive, Scope, read_body
-from .response import Response, problem, wrong_method
+from .forms import Receive, Scope, is_from_own_page, read_body
+from .response import Response, problem, refused_document, wrong_method, xml_document
 
 _MAX_BODY_SIZE = 1 << 20
 _REALM = "LXI-API"
+
+type Handler = Callable[[Scope, Receive], Awaitable[Response]]
 
 
 class DeviceSettings(Protocol):
@@ -68,7 +70,7 @@ class ConfigurationApi:
 
     def __init__(self, settings: DeviceSettings) -> None:
         self._settings = settings
-        self.handlers: dict[str, Callable[[Scope, Receive], Awaitable[Response]]] = {}
+        self.handlers: dict[str, Handler] = {}
         endpoints = {
             "common-configuration": _Endpoint(self._read_common, self._apply_common),
             "device-specific-configuration": _Endpoint(
@@ -77,23 +79,13 @@ class ConfigurationApi:
         }
         for name, endpoint in endpoints.items():
             self.handlers[f"/lxi/{name}"] = endpoint.respond_public
-            self.handlers[f"/lxi/api/{name}"] = self._protect(endpoint.respond)
-        self.handlers[CommonConfiguration.schema_path()] = _serve(read_schema(CommonConfiguration))
-        self.handlers[DeviceSpecificConfiguration.schema_path()] = _serve(
+            self.handlers[f"/lxi/api/{name}"] = protect(endpoint.respond, settings)
+        self.handlers[CommonConfiguration.schema_path()] = serve_schema(
+            read_schema(CommonConfiguration)
+        )
+        self.handlers[DeviceSpecificConfiguration.schema_path()] = serve_schema(
             read_schema(DeviceSpecificConfiguration)
         )
-
-    def _protect(
-        self, handler: Callable[[Scope, Receive], Awaitable[Response]]
-    ) -> Callable[[Scope, Receive], Awaitable[Response]]:
-        async def respond(scope: Scope, receive: Receive) -> Response:
-            settings = self._settings
-            refusal = await refuse_unauthorized(
-                scope, _REALM, settings.check_password, settings.check_key
-            )
-            return refusal or await handler(scope, receive)
-
-        return respond
 
     async def _read_common(self, *, is_public: bool) -> bytes:
         configuration = await self._settings.read_common()
@@ -137,11 +129,11 @@ class _Endpoint(NamedTuple):
         """Everyone can read this, also without encryption."""
         if scope["method"] not in ("GET", "HEAD"):
             return wrong_method("GET, HEAD")
-        return _document(await self.read(is_public=True))
+        return xml_document(await self.read(is_public=True))
 
     async def respond(self, scope: Scope, receive: Receive) -> Response:
         if scope["method"] in ("GET", "HEAD"):
-            return _document(await self.read(is_public=False))
+            return xml_document(await self.read(is_public=False))
         if scope["method"] != "PUT":
             return wrong_method("GET, HEAD, PUT")
         body = await read_body(receive, _MAX_BODY_SIZE)
@@ -150,15 +142,27 @@ class _Endpoint(NamedTuple):
         try:
             await self.apply(body)
         except DocumentError as error:
-            return problem(400, str(error))
+            return refused_document(error)
         return Response(200, "text/plain", b"", {})
 
 
-def _document(body: bytes) -> Response:
-    return Response(200, "application/xml", body, {"Cache-Control": "no-store"})
+def protect(handler: Handler, settings: DeviceSettings) -> Handler:
+    """Return a handler that only answers clients with a password or key."""
+
+    async def respond(scope: Scope, receive: Receive) -> Response:
+        refusal = await refuse_unauthorized(
+            scope, _REALM, settings.check_password, settings.check_key
+        )
+        if refusal is not None:
+            return refusal
+        if scope["method"] not in ("GET", "HEAD") and not is_from_own_page(scope):
+            return problem(403, "The request comes from another website")
+        return await handler(scope, receive)
+
+    return respond
 
 
-def _serve(schema: bytes) -> Callable[[Scope, Receive], Awaitable[Response]]:
+def serve_schema(schema: bytes) -> Handler:
     async def respond(scope: Scope, receive: Receive) -> Response:
         if scope["method"] not in ("GET", "HEAD"):
             return wrong_method("GET, HEAD")

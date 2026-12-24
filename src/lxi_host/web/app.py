@@ -4,16 +4,20 @@ import re
 from collections.abc import Awaitable, Callable, MutableMapping
 from importlib import resources
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..identification import SCHEMA_PATH, Identification, read_schema
 from .api import ConfigurationApi, DeviceSettings
 from .authentication import refuse_unauthorized
+from .certificates import CertificateApi
 from .forms import Receive, Scope, get_header, is_from_own_page, read_form
 from .network import NETWORK_PATH, NetworkConfiguration, network_form, parse_settings
 from .pages import page, read_logo, welcome_page
 from .problem import PROBLEM_SCHEMA_PATH
 from .response import Response, problem, wrong_method
+
+if TYPE_CHECKING:
+    from ..certificate_store import CertificateStore
 
 type Send = Callable[[MutableMapping[str, Any]], Awaitable[None]]
 
@@ -45,6 +49,7 @@ class WebApp:
         network: NetworkConfiguration | None = None,
         check_password: Callable[[str, str], Awaitable[bool]] | None = None,
         settings: DeviceSettings | None = None,
+        certificates: "CertificateStore | None" = None,
         logo: Path | None = None,
     ) -> None:
         """The first function is called for each request, so its answer can change at any time.
@@ -58,6 +63,7 @@ class WebApp:
         check gets the user name and the password, and returns True if they are right.
 
         The settings are for the LXI API, with which other programs read and change them.
+        With the certificates, they can also give the device a new one.
 
         LXI requires its logo on the pages. The LXI Consortium licenses it to manufacturers, so it
         is not part of this library.
@@ -66,6 +72,8 @@ class WebApp:
             raise ValueError("Without a way to set the indicator, the page doesn't show it")
         if network is not None and check_password is None:
             raise ValueError("The network settings need a password check")
+        if certificates is not None and settings is None:
+            raise ValueError("The certificates need the settings, which check the password")
         self._identify = identify
         self._network = network
         self._check_password = check_password
@@ -73,6 +81,11 @@ class WebApp:
         self._get_indicator = get_indicator
         self._is_indicating = False
         self._api = {} if settings is None else ConfigurationApi(settings).handlers
+        self._certificates = (
+            None
+            if certificates is None or settings is None
+            else CertificateApi(certificates, settings)
+        )
         self._logo = None if logo is None else read_logo(logo)
         self._routes: dict[str, Callable[[Scope], Awaitable[Response]]] = {
             "/": self._redirect,
@@ -117,8 +130,11 @@ class WebApp:
     async def _respond(self, scope: Scope, receive: Receive) -> Response:
         if scope["path"] == NETWORK_PATH and self._network is not None:
             return await self._configure_network(self._network, scope, receive)
-        if scope["path"] in self._api:
-            return await self._api[scope["path"]](scope, receive)
+        api_handler = self._api.get(scope["path"])
+        if api_handler is None and self._certificates is not None:
+            api_handler = self._certificates.find(scope["path"])
+        if api_handler is not None:
+            return await api_handler(scope, receive)
         handler = self._routes.get(scope["path"])
         if handler is None:
             return problem(404, "There is no such page")
