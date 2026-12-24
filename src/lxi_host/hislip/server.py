@@ -334,6 +334,7 @@ class _Client:
                 await asyncio.gather(self._lock_task, return_exceptions=True)
             while self._lock.is_held_by(self):
                 self._lock.release(self)
+            self._session.close()
             if self._asynchronous is not None:
                 self._asynchronous.close()
 
