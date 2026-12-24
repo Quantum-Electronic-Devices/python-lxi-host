@@ -156,7 +156,7 @@ class ConditionEvents:
         self._summaries = 0
         """The bits that other registers explain, and that have enabled events there."""
         self._previous = self.conditions
-        self.events = 0
+        self.events: int = 0
         self.mapped_errors: dict[int, int] = {}
         """The bit that each of these errors sets."""
         self._set_masks()
@@ -227,12 +227,12 @@ class Status:
         questionable: Conditions,
         definitions: Sequence[RegisterDefinition] = (),
     ) -> None:
-        self.errors = ErrorQueue(on_error=self._note_error)
+        self.errors: ErrorQueue = ErrorQueue(on_error=self._note_error)
         # A new client has not seen yet that the instrument was switched on
-        self.events = Event.POWER_ON
+        self.events: Event = Event.POWER_ON
         self.event_enable = 0
-        self.pending = PendingOperations(self._note_completion)
-        self.register_format = _DEFAULT_FORMAT
+        self.pending: PendingOperations = PendingOperations(self._note_completion)
+        self.register_format: Word = _DEFAULT_FORMAT
         """How the client wants to get the values of the registers."""
         self.service_request_enable = 0
         self.on_service_request: Callable[[], None] | None = None
@@ -240,8 +240,8 @@ class Status:
         self._message_available = False
         self._reasons = 0
         self._is_requesting = False
-        self.operation = ConditionEvents(operation, self.update)
-        self.questionable = ConditionEvents(questionable, self.update)
+        self.operation: ConditionEvents = ConditionEvents(operation, self.update)
+        self.questionable: ConditionEvents = ConditionEvents(questionable, self.update)
         self._registers = {"OPERation": self.operation, "QUEStionable": self.questionable}
         for name, parent, bit, conditions in definitions:
             self._registers[name] = ConditionEvents(

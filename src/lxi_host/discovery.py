@@ -111,8 +111,8 @@ class Announcement:
         save_names gets the service name and the hostname each time they change because of another
         device.
         """
-        self.service_name = service_name
-        self.hostname = hostname
+        self.service_name: str = service_name
+        self.hostname: str = hostname
         # A stored name can already have a number
         match = _NUMBERED_SERVICE_NAME.fullmatch(service_name)
         self._wanted_service_name = match[1] if match else service_name

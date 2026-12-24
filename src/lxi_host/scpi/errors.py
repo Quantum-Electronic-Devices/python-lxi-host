@@ -95,7 +95,7 @@ class ScpiError(Exception):
                 raise ValueError(f"SCPI error {number} needs a text")
             text = MESSAGES[number]
         self.number = number
-        self.text = f"{text};{detail[:_MAX_TEXT_LENGTH]}" if detail else text
+        self.text: str = f"{text};{detail[:_MAX_TEXT_LENGTH]}" if detail else text
         super().__init__(f"{number}, {self.text}")
 
     @property

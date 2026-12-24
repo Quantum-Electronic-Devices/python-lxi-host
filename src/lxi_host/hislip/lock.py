@@ -39,7 +39,7 @@ class InstrumentLock:
     """
 
     def __init__(self) -> None:
-        self.signal = Signal()
+        self.signal: Signal = Signal()
         self._exclusive: object | None = None
         self._shared: set[object] = set()
         self._key = b""
