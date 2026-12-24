@@ -6,6 +6,7 @@ import pytest
 
 from lxi_host.scpi import (
     Boolean,
+    ChannelList,
     Choice,
     ErrorQueue,
     Identity,
@@ -171,6 +172,12 @@ def test_wrong_words_and_strings(parameter, text, error):
 
 def test_separators_inside_expressions():
     assert next(parse("ROUT:CLOS (@1,(2,3)),4")).parameters == ["(@1,(2,3))", "4"]
+
+
+def test_channel_list_in_a_message(instrument):
+    calls = record(instrument, "ROUTe:CLOSe", ChannelList(range(1, 5)), Number())
+    assert run(instrument, "ROUT:CLOS (@1,2:4), 5")[1] == '0,"No error"'
+    assert calls == [([1, 2, 3, 4], 5)]
 
 
 def test_choices():

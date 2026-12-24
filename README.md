@@ -286,6 +286,14 @@ answer = await Session(instrument, user="alice").execute("SOUR:VOLT 20 mV;:MEAS:
 A query can return a `str`, `bool`, `int`, `float`, `Decimal`, or a list of them. A `Decimal` keeps all
 of its digits.
 
+`ChannelList` is for lists of channels such as `(@1,2:4)`:
+
+```python
+@instrument.command("MEASure:TEMPerature?", ChannelList(range(1, 9)))  # it has the channels 1 to 8
+async def measure_temperature(context, channels):
+    return [await hardware.measure_temperature(channel) for channel in channels]
+```
+
 Each client has its own `Session`, and with it its own error queue and status registers. Commands of
 different clients run at the same time.
 
