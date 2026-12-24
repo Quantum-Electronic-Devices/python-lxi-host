@@ -78,6 +78,7 @@ def test_elements_are_in_the_order_of_the_specification():
         identification_url="http://192.168.1.2/lxi/identification",
         subinstruments=[Subinstrument()],
         extended_functions=[ExtendedFunction("LXI HiSLIP", "1.4", [("Port", "4881")])],
+        lxi_domain=0,
     )
     root, children = read(document)
     assert children == [
@@ -93,11 +94,13 @@ def test_elements_are_in_the_order_of_the_specification():
         "IdentificationURL",
         "Interface",
         "Subinstruments",
+        "Domain",
         "LXIVersion",
         "LXIExtendedFunctions",
     ]
     assert find(root, "UserDescription").text == "Table 3 <left> & right"
     assert find(root, "ConnectedDevices/DeviceURI").text == "http://192.168.1.2/devices/1"
+    assert find(root, "Domain").text == "0"
     function = find(root, "LXIExtendedFunctions/Function")
     assert function.attrib == {"FunctionName": "LXI HiSLIP", "Version": "1.4"}
     assert find(function, "Port").text == "4881"
@@ -153,3 +156,18 @@ def test_missing_information():
         Subinstrument(manufacturer="Maker", model="Model 1")
     with pytest.raises(ValueError, match="identity"):
         Subinstrument(serial_number="42")
+
+
+@pytest.mark.parametrize(("domain", "text"), [(None, "has to tell"), (-1, "0 to"), (256, "0 to")])
+def test_domain_that_is_not_valid(domain, text):
+    functions = [ExtendedFunction("LXI Event Messaging", "1.0")]
+    with pytest.raises(ValueError, match=text):
+        Identification(
+            "Maker",
+            "Model 1",
+            "42",
+            "1.0",
+            [NetworkInterface()],
+            extended_functions=functions,
+            lxi_domain=domain,
+        )
