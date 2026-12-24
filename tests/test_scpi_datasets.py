@@ -1,11 +1,14 @@
 import struct
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
+from typing import TypedDict
 
 import pytest
 from loops import run_shared
 
 from lxi_host.scpi import (
+    Context,
     DataSet,
     DataSetParameter,
     Dimension,
@@ -21,32 +24,34 @@ CURRENT = Dimension("I", "A")
 
 
 class Bench:
-    def __init__(self):
+    def __init__(self) -> None:
         self.instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
-        self.numbers = [1, 2.5, 3]
+        self.numbers: Sequence[float] = [1, 2.5, 3]
         self.data_set = DataSet((TIME, VOLTAGE))
         add_format_commands(self.instrument, data_sets=True)
 
         @self.instrument.command("TRACe?")
-        async def get_trace(context):
+        async def get_trace(context: Context) -> bytes | str:
             return context.format.encode(self.numbers, self.data_set)
 
         @self.instrument.command("*RST")
-        async def reset(context):
+        async def reset(context: Context) -> None:
             pass
 
         self.session = Session(self.instrument)
 
-    def ask(self, message):
-        return run_shared(self.session.execute(message))
+    def ask(self, message: str) -> str:
+        answer = run_shared(self.session.execute(message))
+        assert answer is not None
+        return answer
 
 
 @pytest.fixture
-def bench():
+def bench() -> Bench:
     return Bench()
 
 
-def test_data_set(bench):
+def test_data_set(bench: Bench) -> None:
     answer = bench.ask("FORM:DINT?;DINT ON;DINT?;:TRAC?")
     assert answer == (
         "0;1;(DIF(VERS 1999.0)ENC(FORM ASC)"
@@ -58,7 +63,7 @@ def test_data_set(bench):
     assert bench.ask("FORM:DINT ON;*RST;:TRAC?") == "1,2.5,3"
 
 
-def test_names_and_time(bench):
+def test_names_and_time(bench: Bench) -> None:
     time = datetime(2026, 1, 2, 3, 4, 5, 60000)
     bench.data_set = DataSet((Dimension("Y", "", name='The "Y"'),), name="Run 1", time=time)
     assert bench.ask("FORM:DINT ON;:TRAC?") == (
@@ -77,7 +82,7 @@ def test_names_and_time(bench):
         ("UINT,32;:FORM:BORD SWAP", "<3I", "SUINT32"),
     ],
 )
-def test_block(bench, command, code, encoding):
+def test_block(bench: Bench, command: str, code: str, encoding: str) -> None:
     bench.numbers = [1, 100, 3]
     answer = bench.ask(f"FORM:DINT ON;:FORM {command};:TRAC?")
     data = struct.pack(code, *bench.numbers).decode("latin-1")
@@ -95,7 +100,9 @@ def test_block(bench, command, code, encoding):
         ((VOLTAGE,), 2, [2]),
     ],
 )
-def test_sizes(bench, dimensions, count, sizes):
+def test_sizes(
+    bench: Bench, dimensions: tuple[Dimension, ...], count: int, sizes: list[int]
+) -> None:
     bench.data_set = DataSet(dimensions)
     bench.numbers = range(count)
     answer = bench.ask("FORM:DINT ON;:TRAC?")
@@ -112,37 +119,52 @@ def test_sizes(bench, dimensions, count, sizes):
         ((TIME, VOLTAGE), 0),
     ],
 )
-def test_wrong_number_of_values(dimensions, count):
+def test_wrong_number_of_values(dimensions: tuple[Dimension, ...], count: int) -> None:
     with pytest.raises(ValueError, match="fit|no size"):
         DataSet(dimensions).find_sizes(count)
 
 
-def test_wrong_dimensions():
+def test_wrong_dimensions() -> None:
     with pytest.raises(ValueError, match="label"):
         DataSet((VOLTAGE, VOLTAGE))
     with pytest.raises(ValueError, match="no step"):
         DataSet((TIME,))
 
 
+class DimensionOptions(TypedDict, total=False):
+    label: str
+    unit: str
+    start: float
+    step: float
+    size: int
+
+
 @pytest.mark.parametrize(
     "values",
-    [{"label": "x"}, {"label": "X" * 13}, {"start": 1}, {"size": 2}, {"step": 0}]
-    + [{"step": 1, "size": 0}, {"unit": "\N{DEGREE SIGN}C"}],
+    [
+        {"label": "x"},
+        {"label": "X" * 13},
+        {"start": 1},
+        {"size": 2},
+        {"step": 0},
+        {"step": 1, "size": 0},
+        {"unit": "\N{DEGREE SIGN}C"},
+    ],
 )
-def test_wrong_dimension(values):
+def test_wrong_dimension(values: DimensionOptions) -> None:
     with pytest.raises(ValueError, match="label|need a step|can't be 0|ASCII"):
-        Dimension(**{"label": "X", "unit": "V", **values})
+        replace(VOLTAGE, **values)
 
 
-def ask_for_curves(bench, message, *curves):
+def ask_for_curves(bench: Bench, message: str, *curves: tuple[list[int], DataSet]) -> str:
     @bench.instrument.command("CURVes?")
-    async def get_curves(context):
+    async def get_curves(context: Context) -> bytes | str:
         return context.format.encode_curves(curves)
 
     return bench.ask(message)
 
 
-def test_curves(bench):
+def test_curves(bench: Bench) -> None:
     first = DataSet((TIME, VOLTAGE), curve="CH1")
     curves = ([1, 2], first), ([3, 4], replace(first, curve="CH2"))
     answer = ask_for_curves(bench, "CURV?;:FORM:DINT ON;:CURV?", *curves)
@@ -154,7 +176,7 @@ def test_curves(bench):
     )
 
 
-def test_curves_with_differences(bench):
+def test_curves_with_differences(bench: Bench) -> None:
     """The curves can have another start, size and time."""
     time = datetime(2026, 1, 2)
     sets = [
@@ -164,10 +186,11 @@ def test_curves_with_differences(bench):
     curves = list(zip([[1], [2, 3, 4], [5]], sets, strict=True))
     answer = ask_for_curves(bench, "FORM INT,8;:FORM:DINT ON;:CURV?", *curves)
     result = DataSetParameter(several=True).parse(answer)
+    assert isinstance(result, list)
     assert [(curve.numbers, curve.data_set) for curve in result] == curves
 
 
-def test_wrong_curves(bench):
+def test_wrong_curves(bench: Bench) -> None:
     bench.session.format.has_data_sets = True
     with pytest.raises(ValueError, match="needs a curve"):
         bench.session.format.encode_curves([])
@@ -175,7 +198,7 @@ def test_wrong_curves(bench):
         bench.session.format.encode_curves([([1], DataSet((VOLTAGE,))), ([1], DataSet((CURRENT,)))])
 
 
-def test_without_data_sets():
+def test_without_data_sets() -> None:
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     add_format_commands(instrument)
     session = Session(instrument)

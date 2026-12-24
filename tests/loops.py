@@ -3,13 +3,12 @@
 import asyncio
 import atexit
 from collections.abc import Coroutine
-from typing import Any
 
 _runner = asyncio.Runner()
 atexit.register(_runner.close)
 
 
-def run_shared(coroutine: Coroutine[Any, Any, Any]) -> Any:
+def run_shared[T](coroutine: Coroutine[object, object, T]) -> T:
     """Do the same as asyncio.run(), but always with the same event loop.
 
     On Windows, each new event loop opens a network connection to itself, and in rare cases the

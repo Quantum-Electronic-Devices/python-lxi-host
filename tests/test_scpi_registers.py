@@ -1,3 +1,5 @@
+from collections.abc import Callable
+
 import pytest
 from loops import run_shared
 
@@ -5,18 +7,18 @@ from lxi_host.scpi import Identity, Instrument, Operation, Questionable, Session
 
 
 @pytest.fixture
-def instrument():
+def instrument() -> Instrument:
     return Instrument(Identity("Maker", "Model 1", "42", "1.0"))
 
 
-def client(instrument):
+def client(instrument: Instrument) -> Callable[[str], str | None]:
     """Return a function that sends messages of one client."""
     session = Session(instrument)
     session.status.clear()
     return lambda message: run_shared(session.execute(message))
 
 
-def test_detail_sets_the_bit_in_the_register_above(instrument):
+def test_detail_sets_the_bit_in_the_register_above(instrument: Instrument) -> None:
     voltage = instrument.add_status_register(Questionable.VOLTAGE)
     first, second = client(instrument), client(instrument)
     first("STAT:QUES:ENAB 1")
@@ -30,7 +32,7 @@ def test_detail_sets_the_bit_in_the_register_above(instrument):
     assert first("STAT:QUES?;QUES:VOLT:COND?") == "1;4"
 
 
-def test_bit_of_the_program_and_detail_together(instrument):
+def test_bit_of_the_program_and_detail_together(instrument: Instrument) -> None:
     power = instrument.add_status_register(Questionable.POWER)
     ask = client(instrument)
     instrument.questionable.set(Questionable.POWER)
@@ -40,7 +42,7 @@ def test_bit_of_the_program_and_detail_together(instrument):
     assert ask("STAT:QUES:COND?") == "0"
 
 
-def test_masks_of_a_detail(instrument):
+def test_masks_of_a_detail(instrument: Instrument) -> None:
     current = instrument.add_status_register(Questionable.CURRENT)
     ask = client(instrument)
     assert ask("STAT:QUES:CURR:ENAB?;PTR?;NTR?") == "32767;32767;0"
@@ -53,7 +55,7 @@ def test_masks_of_a_detail(instrument):
     assert ask("STAT:QUES:COND?;CURR:ENAB?") == "2;32767"
 
 
-def test_clearing_leaves_no_events(instrument):
+def test_clearing_leaves_no_events(instrument: Instrument) -> None:
     instrument.add_status_register(Questionable.PHASE).set(1)
     ask = client(instrument)
     ask("STAT:QUES:NTR 64")
@@ -62,7 +64,7 @@ def test_clearing_leaves_no_events(instrument):
     assert ask("STAT:QUES:EVEN?;COND?;PHAS?") == "0;0;0"
 
 
-def test_details_can_request_service(instrument):
+def test_details_can_request_service(instrument: Instrument) -> None:
     frequency = instrument.add_status_register(Questionable.FREQUENCY)
     session = Session(instrument)
     requests = []
@@ -72,7 +74,7 @@ def test_details_can_request_service(instrument):
     assert requests == [1]
 
 
-def test_free_bits(instrument):
+def test_free_bits(instrument: Instrument) -> None:
     instrument.add_status_register(Operation(1 << 8)).set(1)
     unlocked = instrument.add_status_register(Questionable(1 << 9))
     ask = client(instrument)
@@ -80,7 +82,7 @@ def test_free_bits(instrument):
     assert ask("STAT:QUES:BIT9?;:STAT:QUES?;:STAT:OPER:BIT8:COND?") == "16;512;1"
 
 
-def test_logical_instruments(instrument):
+def test_logical_instruments(instrument: Instrument) -> None:
     first = instrument.add_status_register(Questionable.INSTRUMENT_SUMMARY, 1)
     third = instrument.add_status_register(Questionable.INSTRUMENT_SUMMARY, 3)
     other = instrument.add_status_register(Operation.INSTRUMENT_SUMMARY, 1)
@@ -107,13 +109,17 @@ def test_logical_instruments(instrument):
         (Questionable.INSTRUMENT_SUMMARY, 15),
     ],
 )
-def test_registers_that_scpi_does_not_have(instrument, bit, number):
+def test_registers_that_scpi_does_not_have(
+    instrument: Instrument, bit: Operation | Questionable, number: int | None
+) -> None:
     with pytest.raises(ValueError):
         instrument.add_status_register(bit, number)
 
 
 @pytest.mark.parametrize(("bit", "number"), [(Questionable.TIME, None), (1 << 13, 2)])
-def test_register_only_once(instrument, bit, number):
+def test_register_only_once(
+    instrument: Instrument, bit: Questionable | int, number: int | None
+) -> None:
     bit = Questionable(bit)
     instrument.add_status_register(bit, number)
     with pytest.raises(ValueError):

@@ -2,38 +2,38 @@ import asyncio
 
 import pytest
 
-from lxi_host.scpi import Identity, Instrument, Number, Session, TcpServer
+from lxi_host.scpi import Context, Identity, Instrument, Number, Session, TcpServer
 
 TIMEOUT = 10
 
 
 @pytest.fixture
-def voltages():
+def voltages() -> list[float]:
     return []
 
 
 @pytest.fixture
-def instrument(voltages):
+def instrument(voltages: list[float]) -> Instrument:
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     instrument.add_lock_commands()
 
     @instrument.command("VOLTage", Number())
-    async def set_voltage(context, voltage):
+    async def set_voltage(context: Context, voltage: float) -> None:
         voltages.append(voltage)
 
     @instrument.command("VOLTage?")
-    async def get_voltage(context):
+    async def get_voltage(context: Context) -> float:
         return voltages[-1]
 
     @instrument.command("ABORt", ignores_lock=True)
-    async def abort(context):
+    async def abort(context: Context) -> None:
         voltages.append(0)
 
     return instrument
 
 
-def test_lock(instrument, voltages):
-    async def main():
+def test_lock(instrument: Instrument, voltages: list[float]) -> None:
+    async def main() -> None:
         first, second = Session(instrument), Session(instrument)
         assert await first.execute("SYST:LOCK:OWN?") == "NONE"
         assert await first.execute("SYST:LOCK:REQ?") == "1"
@@ -43,7 +43,8 @@ def test_lock(instrument, voltages):
         await first.execute("VOLT 1")
         # The rest of the message still runs
         assert await second.execute("VOLT 2;VOLT?") == "1.0"
-        assert (await second.execute("SYST:ERR?")).startswith('-203,"Command protected;')
+        error = await second.execute("SYST:ERR?")
+        assert error is not None and error.startswith('-203,"Command protected;')
         await second.execute("ABOR;*ESE 1;*CLS;SYST:LOCK:REL")
         assert await second.execute("*ESE?;:SYST:ERR:COUN?;:SYST:LOCK:OWN?") == "1;0;REM"
         assert voltages == [1, 0]
@@ -56,8 +57,8 @@ def test_lock(instrument, voltages):
     asyncio.run(main())
 
 
-def test_lock_ends_with_the_session(instrument):
-    async def main():
+def test_lock_ends_with_the_session(instrument: Instrument) -> None:
+    async def main() -> None:
         first, second = Session(instrument), Session(instrument)
         await first.execute("SYST:LOCK:REQ?")
         second.close()
@@ -68,8 +69,8 @@ def test_lock_ends_with_the_session(instrument):
     asyncio.run(main())
 
 
-def test_lock_ends_with_the_connection(instrument):
-    async def main():
+def test_lock_ends_with_the_connection(instrument: Instrument) -> None:
+    async def main() -> None:
         async with asyncio.timeout(TIMEOUT):
             server = TcpServer(instrument, "127.0.0.1", 0)
             await server.start()
@@ -86,10 +87,10 @@ def test_lock_ends_with_the_connection(instrument):
     asyncio.run(main())
 
 
-def test_macros_during_a_lock(instrument, voltages):
+def test_macros_during_a_lock(instrument: Instrument, voltages: list[float]) -> None:
     """Each client has its own macros, but they can't get around the lock."""
 
-    async def main():
+    async def main() -> None:
         first, second = Session(instrument), Session(instrument)
         await first.execute("SYST:LOCK:REQ?")
         await second.execute("*DMC 'SETV','VOLT 5';*EMC 1;SETV")

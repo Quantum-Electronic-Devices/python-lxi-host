@@ -1,58 +1,59 @@
 import asyncio
+from collections.abc import Coroutine
 
 import pytest
 
-from lxi_host.scpi import Identity, Instrument, Operation, ScpiError, Session, TriggerModel
+from lxi_host.scpi import Context, Identity, Instrument, Operation, ScpiError, Session, TriggerModel
 
 TIMEOUT = 10
 
 
 class Bench:
-    def __init__(self):
+    def __init__(self) -> None:
         self.instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
         self.model = TriggerModel(self.instrument, self.measure, ["EXTernal"])
         self.session = Session(self.instrument)
         self.count = 0
-        self.error = None
+        self.error: Exception | None = None
         self.release = asyncio.Event()
         self.release.set()
 
         @self.instrument.command("*RST")
-        async def reset(context):
+        async def reset(context: Context) -> None:
             self.count = 0
 
-    async def measure(self):
+    async def measure(self) -> None:
         self.count += 1
         await self.release.wait()
         if self.error:
             raise self.error
 
-    async def run(self, message):
+    async def run(self, message: str) -> str | None:
         return await self.session.execute(message)
 
-    async def errors(self):
+    async def errors(self) -> str | None:
         return await self.run(":SYST:ERR:CODE:ALL?")
 
     @property
-    def conditions(self):
+    def conditions(self) -> int:
         return self.instrument.operation.value
 
 
 @pytest.fixture
-def bench():
+def bench() -> Bench:
     return Bench()
 
 
-def run(scenario):
-    async def main():
+def run(scenario: Coroutine[object, object, None]) -> None:
+    async def main() -> None:
         async with asyncio.timeout(TIMEOUT):
             await scenario
 
     asyncio.run(main())
 
 
-def test_settings(bench):
-    async def scenario():
+def test_settings(bench: Bench) -> None:
+    async def scenario() -> None:
         for node in "TRIG", "ARM:SEQ":
             query = f"{node}:SOUR?;COUN?;DEL?;TIM?"
             assert await bench.run(query) == "IMM;1;0.0;1.0"
@@ -67,8 +68,8 @@ def test_settings(bench):
     run(scenario())
 
 
-def test_counts(bench):
-    async def scenario():
+def test_counts(bench: Bench) -> None:
+    async def scenario() -> None:
         await bench.run("INIT;*WAI")
         assert bench.count == 1
         await bench.run("ARM:COUN 2;:TRIG:COUN 3;:INIT;*WAI")
@@ -78,8 +79,8 @@ def test_counts(bench):
     run(scenario())
 
 
-def test_bus(bench):
-    async def scenario():
+def test_bus(bench: Bench) -> None:
+    async def scenario() -> None:
         await bench.run("*TRG")
         assert await bench.errors() == "-211"
         await bench.run("ARM:SOUR BUS;:TRIG:SOUR BUS;:INIT")
@@ -96,8 +97,8 @@ def test_bus(bench):
     run(scenario())
 
 
-def test_source_of_the_program(bench):
-    async def scenario():
+def test_source_of_the_program(bench: Bench) -> None:
+    async def scenario() -> None:
         await bench.run("TRIG:SOUR EXT;:INIT")
         await bench.run("*TRG")
         assert await bench.errors() == "-211"
@@ -108,8 +109,8 @@ def test_source_of_the_program(bench):
     run(scenario())
 
 
-def test_immediate(bench):
-    async def scenario():
+def test_immediate(bench: Bench) -> None:
+    async def scenario() -> None:
         await bench.run("TRIG:SOUR HOLD;DEL 1000;:INIT;:TRIG;*WAI")
         assert bench.count == 1
         # It also ends the delay after an event
@@ -123,8 +124,8 @@ def test_immediate(bench):
     run(scenario())
 
 
-def test_timer_and_delay(bench):
-    async def scenario():
+def test_timer_and_delay(bench: Bench) -> None:
+    async def scenario() -> None:
         loop = asyncio.get_running_loop()
         start = loop.time()
         await bench.run("TRIG:SOUR TIM;TIM 50 MS;COUN 3;:INIT;*WAI")
@@ -137,8 +138,8 @@ def test_timer_and_delay(bench):
     run(scenario())
 
 
-def test_abort(bench):
-    async def scenario():
+def test_abort(bench: Bench) -> None:
+    async def scenario() -> None:
         bench.release.clear()
         await bench.run("ABOR;:INIT;:INIT")
         assert await bench.errors() == "-213"
@@ -152,8 +153,8 @@ def test_abort(bench):
     run(scenario())
 
 
-def test_continuous(bench):
-    async def scenario():
+def test_continuous(bench: Bench) -> None:
+    async def scenario() -> None:
         await bench.run("TRIG:SOUR BUS;:INIT:CONT ON;CONT ON;:INIT")
         assert await bench.errors() == "-213"
         for count in 1, 2:
@@ -172,8 +173,10 @@ def test_continuous(bench):
 
 @pytest.mark.parametrize("error, number", [(ScpiError(-240), -240), (OSError(), -300)])
 @pytest.mark.parametrize("start", ["INIT", "INIT:CONT ON"])
-def test_error_in_the_function(bench, start, error, number):
-    async def scenario():
+def test_error_in_the_function(
+    bench: Bench, start: str, error: OSError | ScpiError, number: int
+) -> None:
+    async def scenario() -> None:
         bench.error = error
         await bench.run(start)
         await asyncio.sleep(0.01)
@@ -184,10 +187,10 @@ def test_error_in_the_function(bench, start, error, number):
     run(scenario())
 
 
-def test_abort_during_a_lock(bench):
+def test_abort_during_a_lock(bench: Bench) -> None:
     """Every client can stop the instrument, but only the owner of the lock can start it."""
 
-    async def scenario():
+    async def scenario() -> None:
         bench.instrument.add_lock_commands()
         await bench.run("TRIG:SOUR BUS;:SYST:LOCK:REQ?;:INIT")
         other = Session(bench.instrument)

@@ -30,7 +30,7 @@ from lxi_host.scpi import Number, ScpiError
         ("(maximum - DEF)", 990),
     ],
 )
-def test_calculations(text, value):
+def test_calculations(text: str, value: float) -> None:
     assert Number("V", maximum=1000, default=10).parse(text) == value
 
 
@@ -60,11 +60,11 @@ def test_calculations(text, value):
         ("(600*2)", -222),
     ],
 )
-def test_wrong_calculations(text, error):
+def test_wrong_calculations(text: str, error: int) -> None:
     with pytest.raises(ScpiError) as info:
         Number("V", maximum=1000).parse(text)
     assert info.value.number == error
 
 
-def test_long_calculation():
+def test_long_calculation() -> None:
     assert Number().parse("(" + "+".join(["1"] * 10_000) + ")") == 10_000

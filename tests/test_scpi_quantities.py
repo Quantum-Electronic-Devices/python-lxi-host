@@ -28,11 +28,11 @@ from lxi_host.scpi import Number, ScpiError
         ("HR", "90 MIN", 1.5),
     ],
 )
-def test_related_units(unit, text, value):
+def test_related_units(unit: str, text: str, value: float) -> None:
     assert Number(unit).parse(text) == value
 
 
-def test_limit_in_another_unit():
+def test_limit_in_another_unit() -> None:
     """The limit is valid, even if the conversion is a bit off."""
     number = Number("W", minimum=0, maximum=5)
     assert number.parse("36.98970004336019 DBM") == 5
@@ -40,7 +40,7 @@ def test_limit_in_another_unit():
         number.parse("36.99 DBM")
 
 
-def test_difference():
+def test_difference() -> None:
     """A difference of 5 K is no temperature, so it can't be converted into 9 FAR."""
     assert Number("K", is_difference=True).parse("5 K") == 5
     with pytest.raises(ScpiError, match="Invalid suffix"):

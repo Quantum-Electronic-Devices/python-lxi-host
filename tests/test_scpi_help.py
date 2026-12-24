@@ -6,6 +6,7 @@ from lxi_host.scpi import (
     Boolean,
     ChannelList,
     Choice,
+    Context,
     Identity,
     Instrument,
     Number,
@@ -14,20 +15,23 @@ from lxi_host.scpi import (
     Session,
     Text,
 )
+from lxi_host.scpi.parameters import Parameter
 
 
-async def _do_nothing(context, *values):
+async def _do_nothing(context: Context, *values: object) -> int:
     return 0
 
 
-def _ask(message, *commands):
+def _ask(message: str, *commands: tuple[str, *tuple[Parameter, ...]]) -> str:
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     for pattern, *parameters in commands:
         instrument.command(pattern, *parameters)(_do_nothing)
-    return run_shared(Session(instrument).execute(message))
+    answer = run_shared(Session(instrument).execute(message))
+    assert answer is not None
+    return answer
 
 
-def _get_headers(*commands):
+def _get_headers(*commands: tuple[str, *tuple[Parameter, ...]]) -> list[str]:
     answer = _ask("SYST:HELP:HEAD?", *commands)
     digits = int(answer[1])
     data = answer[2 + digits :]
@@ -35,7 +39,7 @@ def _get_headers(*commands):
     return data.splitlines()
 
 
-def test_headers_of_the_library():
+def test_headers_of_the_library() -> None:
     headers = _get_headers()
     assert ":SYSTem:HELP:HEADers?/qonly/" in headers
     assert ":SYSTem:ERRor[:NEXT]?/qonly/" in headers
@@ -47,7 +51,7 @@ def test_headers_of_the_library():
     assert len(headers) == len(set(headers))
 
 
-def test_headers_of_the_program():
+def test_headers_of_the_program() -> None:
     headers = _get_headers(
         ("[SOURce:]VOLTage", Number()), ("VOLTage?",), ("OUTPut#[:STATe]", Boolean())
     )
@@ -70,7 +74,7 @@ def test_headers_of_the_program():
         ("*NO", ""),
     ],
 )
-def test_syntax(header, syntax):
+def test_syntax(header: str, syntax: str) -> None:
     answer = _ask(
         f"SYST:HELP:SYNT? '{header}';:SYST:ERR:COUN?",
         ("BETA[:GAMMa]:DELTa#", Choice("ON", "OFF", "TRIGger")),
@@ -81,13 +85,13 @@ def test_syntax(header, syntax):
     assert answer == f'"{syntax}";0'
 
 
-def test_syntax_of_all_commands():
+def test_syntax_of_all_commands() -> None:
     for header in _get_headers():
         name = header.partition("/")[0].replace("[", "").replace("]", "")
         assert _ask(f"SYST:HELP:SYNT? '{name}'") != '""'
 
 
-def test_syntax_of_paths():
+def test_syntax_of_paths() -> None:
     instrument = Instrument(Identity("Maker", "Model 1", "42", "1.0"))
     ChannelList(range(1, 5)).add_path_commands(instrument)
     session = Session(instrument)
