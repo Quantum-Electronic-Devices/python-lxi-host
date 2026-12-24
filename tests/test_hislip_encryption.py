@@ -396,3 +396,36 @@ def test_wrong_options(instrument, files, tmp_path):
     server = HislipServer({}, "127.0.0.1", 0, certificate=tmp_path / "missing", key=key)
     with pytest.raises(FileNotFoundError):
         asyncio.run(asyncio.wait_for(server.start(), TIMEOUT))
+
+
+def read_descriptors(message):
+    assert message.type is MessageType.GET_DESCRIPTORS_RESPONSE
+    data, descriptors = message.payload, {}
+    while data:
+        end = 3 + int.from_bytes(data[:2], "big")
+        descriptors[data[2]], data = data[3:end], data[end:]
+    return descriptors
+
+
+@pytest.mark.parametrize("name", ["sync", "asynchronous"])
+def test_descriptors(instrument, options, context, name):
+    async def main():
+        async with running(instrument) as server:
+            client = await open_client(server)
+            channel = getattr(client, name)
+            assert read_descriptors(await channel.ask(MessageType.GET_DESCRIPTORS)) == {}
+            await switch(client, MessageType.ASYNC_START_TLS)
+            descriptors = read_descriptors(await channel.ask(MessageType.GET_DESCRIPTORS))
+            assert descriptors == {2: b"The connection is not able to encrypt"}
+
+        async with running(instrument, require_encryption=True, **options) as server:
+            client = await open_required(server)
+            channel = getattr(client, name)
+            descriptors = read_descriptors(await channel.ask(MessageType.GET_DESCRIPTORS))
+            assert descriptors == {0: b"\3\3\3\4", 1: ssl.OPENSSL_VERSION.encode()}
+            await start_tls(client, context)
+            await switch(client, MessageType.ASYNC_END_TLS)
+            descriptors = read_descriptors(await channel.ask(MessageType.GET_DESCRIPTORS))
+            assert descriptors[2] == b"The connection is encrypted by requirement"
+
+    asyncio.run(main())
