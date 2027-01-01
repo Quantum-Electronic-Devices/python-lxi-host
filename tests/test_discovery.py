@@ -444,15 +444,17 @@ def test_lost_answer_does_not_free_the_hostname(monkeypatch: pytest.MonkeyPatch)
 
 
 @pytest.mark.parametrize(
-    ("addresses", "version"),
+    ("platform", "addresses", "version"),
     [
-        (["192.0.2.1"], IPVersion.V4Only),
-        (["fe80::1"], IPVersion.V6Only),
-        (["192.0.2.1", "fe80::1"], IPVersion.All),
+        ("linux", ["192.0.2.1"], IPVersion.V4Only),
+        ("linux", ["fe80::1"], IPVersion.V6Only),
+        ("linux", ["192.0.2.1", "fe80::1"], IPVersion.All),
+        ("darwin", ["fe80::1"], IPVersion.V6Only),
+        ("darwin", ["192.0.2.1", "fe80::1"], IPVersion.V4Only),
     ],
 )
 def test_network_protocol_follows_the_addresses(
-    monkeypatch: pytest.MonkeyPatch, addresses: list[str], version: IPVersion
+    monkeypatch: pytest.MonkeyPatch, platform: str, addresses: list[str], version: IPVersion
 ) -> None:
     class NetworkUsedError(Exception):
         pass
@@ -460,6 +462,7 @@ def test_network_protocol_follows_the_addresses(
     def open_sockets(interfaces: InterfaceChoice, ip_version: IPVersion) -> Never:
         raise NetworkUsedError(interfaces, ip_version)
 
+    monkeypatch.setattr(sys, "platform", platform)
     monkeypatch.setattr("lxi_host.discovery.AsyncZeroconf", open_sockets)
     device = Announcement("LXI test L", "lxi-test-l", addresses, SERVICES)
     with pytest.raises(NetworkUsedError) as error:

@@ -7,6 +7,7 @@ import asyncio
 import ipaddress
 import logging
 import re
+import sys
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import cast, override
@@ -105,6 +106,9 @@ class Announcement:
         address, and over IPv6 if there is an IPv6 address. Otherwise, interfaces has the addresses
         of the interfaces to use.
 
+        macOS can only use one of the two versions. This is IPv4 by default, and clients still get
+        the IPv6 addresses. If you give interfaces there, all must have the same version.
+
         LXI Security wants only_local_clients. Then the device ignores everything that does not
         come from the subnet of one of its interfaces, which are looked up in start().
 
@@ -165,9 +169,12 @@ class Announcement:
         if not isinstance(self._interfaces, InterfaceChoice):
             return None
         sizes = {len(address) for address in self._addresses}
-        if sizes == {_IPV4_SIZE}:
+        if _IPV4_SIZE not in sizes:
+            return IPVersion.V6Only
+        # A socket for both versions does not receive anything over IPv4 on macOS
+        if len(sizes) == 1 or sys.platform == "darwin":
             return IPVersion.V4Only
-        return IPVersion.V6Only if _IPV4_SIZE not in sizes else IPVersion.All
+        return IPVersion.All
 
     async def _claim_names(self, zeroconf: AsyncZeroconf) -> None:
         while True:
